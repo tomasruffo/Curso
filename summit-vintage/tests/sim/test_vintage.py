@@ -17,9 +17,13 @@ vintage_hooks.c). What is checked:
 * CPU: a fraction of a percent, and no tick lost at the synth's CPU rate,
   with MPE too, where the per-call design lost 44 of 300.
 * Limits at the extremes, Multi mode, and MPE's per-note bend with the model.
+* Filter Diverge (FltDiverge, NRPN 0:48): the same one write of param 0x4F per
+  voice as stock, from the vintage factors instead of stock's alternating
+  ones; at 0, as stock.
 """
 
 import collections
+import importlib.util
 import struct
 
 import pytest
@@ -38,6 +42,12 @@ OSC_MIN, OSC_MAX = -43691, 43689
 CHORD = (48, 55, 60, 64, 67, 72)
 DIVERGE_AMOUNT, DRIFT_AMOUNT, DIVERGE_RAND = 0x20013898, 0x20014B04, 0x200007CC
 TICK_PHASE, AFTER_MOD_UPDATE_1 = 0x2000577C, 0x08014582
+FLT_PARAM = 0x4F
+
+_spec = importlib.util.spec_from_file_location("vintage_patchdef_for_tests", VINTAGE)
+_def = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_def)
+FLT_STOCK, FLT_VINTAGE = _def.FLT_STOCK, _def.FLT_VINTAGE
 
 _cache = {}
 
@@ -330,3 +340,48 @@ def test_mpe_member_bend_still_lands_with_the_model(tmp_path_factory):
     assert all(abs((a - b) - shift) <= 3 for a, b in zip(after, before[3])), (after, before[3], shift)
     assert osc(s, v[2]) == before[2] and osc(s, v[4]) == before[4]
     m.all_off()
+
+
+# -- Filter Diverge -----------------------------------------------------------------------
+
+
+def filter_diverge(s, value, channel=1):
+    """The param 0x4F writes per voice after FltDiverge (NRPN 0:48) is set."""
+    s.set_cc_nrpn_receive(True)
+    t = s.time_ms
+    s.nrpn(0, 48, value, channel=channel)
+    s.tick(40)
+    writes = [e for e in s.fpga_events(param=FLT_PARAM) if e.time_ms >= t and e.target < 0x10]
+    return len(writes), {e.target: e.value for e in writes}
+
+
+@pytest.mark.parametrize("value", [32, 64, 127])
+def test_filter_diverge_uses_the_vintage_spread(stock, vint, value):
+    n_stock, got_stock = filter_diverge(stock, value)
+    n_vint, got_vint = filter_diverge(vint, value)
+    assert n_vint == n_stock == 16                                   # one write per voice, as stock
+    assert [got_stock[v] for v in range(16)] == [853 + (value * f >> 5) for f in FLT_STOCK]
+    assert [got_vint[v] for v in range(16)] == [853 + (value * f >> 5) for f in FLT_VINTAGE]
+
+
+def test_filter_diverge_at_zero_is_stock(stock, vint):
+    filter_diverge(stock, 64)
+    filter_diverge(vint, 64)
+    assert filter_diverge(vint, 0) == filter_diverge(stock, 0)
+
+
+def test_filter_diverge_vintage_spread_has_no_pattern():
+    """Stock's factors alternate voice by voice; the vintage ones don't, and
+    keep stock's overall spread (tools/flt_diverge_table.py checks the rest)."""
+
+    def lag1(t):
+        m = sum(t) / len(t)
+        return sum((t[i] - m) * (t[i + 1] - m) for i in range(15)) / sum((x - m) ** 2 for x in t)
+
+    def rms(t):
+        return (sum(x * x for x in t) / len(t)) ** 0.5
+
+    assert lag1(FLT_STOCK) < -0.8
+    assert abs(lag1(FLT_VINTAGE)) <= 0.3
+    assert abs(rms(FLT_VINTAGE) - rms(FLT_STOCK)) <= 0.05 * rms(FLT_STOCK)
+    assert len(set(FLT_VINTAGE)) == 16

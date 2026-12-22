@@ -12,11 +12,14 @@ fija y la deriva compartida del firmware original:
   teclado (por defecto apagado).
 - **Voces únicas y error por octava (#5):** las 16 voces tienen su propio
   carácter, y el error crece al alejarse de C4, como en un oscilador real.
+- **Filter Diverge realista (#7):** el filtro de cada voz se corre al azar,
+  como en un equipo real, en vez de alternar brillante/oscuro voz por voz.
+  Son 16 bytes del firmware; con FltDiverge en 0, igual al original.
 
 Con Diverge y Drift en 0, un sonido queda exactamente como en el original.
 
 **Estado:** armado y verificado contra el firmware oficial 2.2. Pasa 28 tests
-en la PC, 11 en el simulador del Summit de gipfel_mpe, y los tests del propio
+en la PC, 16 en el simulador del Summit de gipfel_mpe, y los tests del propio
 MPE contra MPE + vintage (156 pasan; las 3 diferencias son la etiqueta de
 versión). No pierde ningún ciclo de modulación a la velocidad de procesador
 calibrada como la del Summit real. **Nunca** se instaló en un equipo: no lo
@@ -39,6 +42,7 @@ base para las mejoras siguientes están en [docs/modelo.md](docs/modelo.md).
 | `tests/host/` | Tests en la PC y chequeo de compilación para el Summit |
 | `tests/sim/test_vintage.py` | Tests en el simulador de gipfel_mpe |
 | `tests/sim/vintage_as_mpe.py` | Plugin para correr los tests del MPE contra MPE + vintage |
+| `tools/flt_diverge_table.py` | Genera y verifica los factores del Filter Diverge |
 
 ## Cómo probarlo
 

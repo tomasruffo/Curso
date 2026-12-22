@@ -17,6 +17,7 @@ gcc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitiz
     -I"$here" "$src/vintage_model.c" "$src/vintage_hooks.c" "$src/vintage_inner_stock.c" \
     "$here/test_vintage.c" -lm -o "$out/test_vintage"
 "$out/test_vintage"
+python3 -I "$here/../../tools/flt_diverge_table.py" --check
 
 if [[ -n "${GIPFEL:-}" ]]; then
     echo

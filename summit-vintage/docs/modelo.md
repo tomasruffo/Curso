@@ -189,7 +189,7 @@ punto flotante, ni librería de C, ni `.data`.
 **En el simulador del Summit de gipfel_mpe** (con el firmware oficial 2.2):
 
 - El parche se arma y verifica contra el firmware real, solo y junto al MPE.
-- `tests/sim/test_vintage.py`: 11 tests, todos pasan. Incluyen: con los
+- `tests/sim/test_vintage.py`: 16 tests, todos pasan. Incluyen: con los
   controles en 0 idéntico al original; los mismos mensajes al chip de sonido;
   apagado devuelve lo original; menos de 0,5 % de procesador; ningún ciclo
   perdido a la velocidad del Summit real, con MPE y los controles en 32.
@@ -204,25 +204,52 @@ firmware simulado que sigue el código real de `osc_drift_update`.
 
 **Lo que todavía no se probó:** el equipo real.
 
-## Filter Diverge
+## Filter Diverge realista
 
-Confirmado con el firmware y el simulador:
+Cómo funciona en el original (firmware y simulador):
 
 - Es el parámetro **FltDiverge**: byte 0x08B del sonido, NRPN 0:48, de 0 a 127.
-- El firmware manda un valor por voz al chip de sonido (registro 0x4F),
-  **solo cuando cambia el parámetro**. No lo vuelve a mandar en cada nota y
+- Al arrancar y cada vez que cambia el parámetro, la función en 0x080168EE
+  manda un valor por voz al chip de sonido (registro 0x4F):
+  `853 + FltDiverge × factor[voz] >> 5`. No lo vuelve a mandar en cada nota y
   no se mueve con el tiempo.
-- El valor es un centro más la cantidad por un factor fijo de cada voz. Las
-  16 voces tienen factores distintos, pero **alternan**: una más brillante,
-  la siguiente más oscura. No es al azar.
-- No hay deriva del filtro.
+- Los 16 factores están en la memoria de programa (flash, 0x08049828).
+  **Alternan**: una voz más brillante, la siguiente más oscura (correlación
+  entre voces vecinas −0,89), y dos voces comparten el mismo factor. Como el
+  Summit reparte las notas de a una voz por vez, notas seguidas alternan
+  brillante/oscuro.
 
-**¿Hace falta mejorarlo?** No es prioridad: las diferencias de filtro se
-escuchan mucho menos que las de afinación. Si se hace, el camino seguro es el
-mismo que acá: encontrar la tabla de factores en el firmware y cambiarla por
-valores al azar con la dispersión de un equipo real (Profit-5: ±3 % de octava
-en CEM, ±6 % en SSM). Eso no agrega mensajes. Una deriva lenta del filtro sí
-necesitaría mensajes nuevos al chip de sonido (unos pocos por segundo).
+Qué hace el parche: **cambia esos 16 bytes al armar el firmware.** No agrega
+código ni mensajes al chip de sonido; el firmware hace exactamente lo mismo
+con otros factores.
+
+- Los factores nuevos son un sorteo con forma de campana, con semilla fija
+  (`tools/flt_diverge_table.py`, semilla 5): −36, −35, 49, −87, 11, −85, 68,
+  27, 80, −5, 36, 5, −16, 25, −40, 2.
+- **Misma dispersión total que el original** (media cuadrática 47,1), así el
+  control cubre el mismo rango. Sin patrón entre voces vecinas (correlación
+  −0,29) y las 16 distintas.
+- Con FltDiverge en 0 el valor es 853 para todas las voces: **igual al
+  original**.
+
+Verificado:
+
+- En el simulador, con un vigía de lectura sobre esos 16 bytes durante el
+  arranque, notas, varios NRPN, modo Multi y cambio de programa: **solo** los
+  lee la función del Filter Diverge (0x080168EE).
+- En el simulador: con 32, 64 y 127, el firmware manda las mismas 16
+  escrituras que el original, con los valores de la tabla nueva; en 0, igual
+  al original.
+
+Límites:
+
+- No se puede apagar con `vintage_off`: es un cambio fijo del firmware. El
+  "apagado" es el propio control en 0.
+- No sé en qué unidad está el registro 0x4F, así que no puedo llevar la
+  dispersión a "±3 % de octava" como un Prophet. Por eso mantuve la del
+  original: cambia el patrón, no la cantidad.
+- Sigue sin haber deriva del filtro. Agregarla sí necesitaría mensajes nuevos
+  al chip de sonido (unos pocos por segundo).
 
 ## Base para las mejoras siguientes
 
