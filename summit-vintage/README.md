@@ -26,7 +26,8 @@ versión y 1 es una prueba sensible al momento exacto de las notas). Dos
 revisiones independientes no encontraron nada que pueda colgar el equipo;
 todos sus hallazgos ya están arreglados. No pierde ningún ciclo de modulación a la
 velocidad de procesador calibrada como la del Summit real. **Nunca** se
-instaló en un equipo (ver "Próximos pasos" en [docs/modelo.md](docs/modelo.md)).
+instaló en un equipo. Cómo instalarlo vos, y cómo volver al original:
+[docs/instalar.md](docs/instalar.md).
 
 El modelo, los números con sus fuentes, cómo se aplica, las mediciones y la
 base para las mejoras siguientes están en [docs/modelo.md](docs/modelo.md).
