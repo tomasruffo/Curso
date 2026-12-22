@@ -55,10 +55,11 @@ static uint8_t *osc_struct(uint32_t o)
     return o == 0 ? osc1_pitch : o == 1 ? osc2_pitch : osc3_pitch;
 }
 
-/* The sound of part p: Single, or Part A / Part B in Multi. */
+/* The sound of part p, as the firmware maps it (patches[multi + part]):
+ * Single, or Part A / Part B in Multi. */
 static const uint8_t *patch_of(uint32_t p)
 {
-    return multi_mode ? patches[1 + (p & 1)] : patches[p ? 2 : 0];
+    return patches[(multi_mode ? 1 : 0) + (p & 1)];
 }
 
 static uint32_t knob(uint32_t p, uint32_t offset)
@@ -108,11 +109,30 @@ static void mark_pending(uint32_t i)
     }
 }
 
+/* A part that starts (or whose voices change part): its entries go to 0 at
+ * once, so no voice plays a stale value from an earlier setting, and the
+ * model's values follow over the next few ticks (a short fade-in from in
+ * tune). */
+static void start_part(uint32_t p)
+{
+    for (uint32_t i = 0; i < 48; i++)
+        if (part_of(i / 3) == p) {
+            if (diverge_rand[i]) {
+                diverge_rand[i] = 0;
+                table_dirty = 1;
+            }
+            mark_pending(i);
+        }
+    applied[p] = 1;
+}
+
 /* Our amounts for every part in use whose knobs are up. */
 static void set_amounts(void)
 {
     for (uint32_t p = 0; p < parts_in_use(); p++)
         if (knob(p, PATCH_DIVERGE) | knob(p, PATCH_DRIFT)) {
+            if (!applied[p])
+                start_part(p);
             diverge_amount[p] = TABLE_AMOUNT;
             drift_amount[p] = 0;
             touched[p] = 1;
@@ -186,11 +206,10 @@ void vintage_after_tick(void)
             amount_drift[p] = (uint16_t)vintage_amount(knob(p, PATCH_DRIFT));
             on = (amount_div[p] | amount_drift[p]) != 0;
         }
-        if (on && (!applied[p] || remap))   /* just started: all its entries soon */
-            for (uint32_t i = 0; i < 48; i++)
-                if (part_of(i / 3) == p)
-                    mark_pending(i);
-        applied[p] = (uint8_t)on;
+        if (on && (!applied[p] || remap))   /* just started: 0 now, the model soon */
+            start_part(p);
+        if (!on)
+            applied[p] = 0;
         any |= on;
     }
     if (!any)

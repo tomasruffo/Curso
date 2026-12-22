@@ -61,18 +61,25 @@ def problems(t):
         out.append(f"a factor outside stock's {min(STOCK)}..{max(STOCK)}")
     if len(set(t)) != len(t):
         out.append("two voices share a factor")
+    # Each engine's 8 voices balanced (Part A is voices 1-8 in Multi, Part B
+    # 9-16): stock's halves average 0 and -2.
+    for name, half in (("voices 1-8", t[:8]), ("voices 9-16", t[8:])):
+        if abs(sum(half) / 8) > 3:
+            out.append(f"{name} average {sum(half) / 8:+.1f}, not about 0")
     if abs(lag1(t)) > 0.3:
         out.append(f"neighbouring voices correlate ({lag1(t):+.2f})")
     return out
 
 
 def generate():
-    """The first seed whose gaussian draw, scaled to stock's RMS, passes."""
+    """The first seed whose gaussian draw, each half centred and the whole
+    scaled to stock's RMS, passes."""
     for seed in range(1, 10000):
         r = random.Random(seed)
         g = [r.gauss(0.0, 1.0) for _ in range(16)]
-        m = sum(g) / 16
-        g = [x - m for x in g]
+        for half in (slice(0, 8), slice(8, 16)):   # each engine's voices centred on 0
+            m = sum(g[half]) / 8
+            g[half] = [x - m for x in g[half]]
         scale = rms(STOCK) / rms(g)
         t = tuple(int(round(x * scale)) for x in g)
         if not problems(t):

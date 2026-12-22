@@ -48,7 +48,7 @@ static uint8_t knob_at_update[2], knob_played[2];  /* the Drift knob when that o
 static int32_t to_out(int32_t sum) { return ((int32_t)(int16_t)sum * 0x5555) >> 14; }
 
 static uint32_t part_of(uint32_t v) { return multi_mode && v >= 8 ? 1 : 0; }
-static const uint8_t *patch_of(uint32_t p) { return multi_mode ? patches[1 + p] : patches[p ? 2 : 0]; }
+static const uint8_t *patch_of(uint32_t p) { return patches[(multi_mode ? 1 : 0) + (p & 1)]; }
 
 /* The sum without Diverge and Drift. */
 static int32_t clean_sum(uint32_t v, uint32_t o)
@@ -361,6 +361,34 @@ static void test_single_mode_leaves_part_1(void)
           "Single mode, knobs 0: part 1 and the table untouched", NULL, 0, 0);
 }
 
+/* Second review: a part that starts again (knobs 0 -> up) with notes held
+ * plays no stale entry from an earlier, stronger setting: its entries go to
+ * 0 at once and the model's follow. */
+static void test_restart_plays_no_stale_entry(void)
+{
+    reset_world();
+    for (uint32_t v = 0; v < 16; v++)
+        note_on(v, 30 + 4 * (int)v);
+    set_knobs(0, 127, 0);
+    for (int t = 0; t < 100; t++)
+        tick();
+    set_knobs(0, 0, 0);
+    for (int t = 0; t < 20; t++)
+        tick();
+    set_knobs(0, 1, 0);                       /* back on, at the smallest setting */
+    int worst = 0;
+    for (int t = 0; t < 20; t++) {
+        tick();
+        for (uint32_t v = 0; v < 16; v++)
+            for (uint32_t o = 0; o < 3; o++) {
+                int d = abs(out_of(v, o) - to_out(clean_sum(v, o)));
+                if (d > worst)
+                    worst = d;
+            }
+    }
+    check(worst <= 1, "Diverge 127 -> 0 -> 1, notes held: no stale entry plays", " (worst %g unit(s)%.0s)", worst, 0);
+}
+
 /* Every one of the 16 voices has its own character (stock's voices 8-15
  * copy 0-7), and the three oscillators of a voice differ. */
 static void test_voices_unique(void)
@@ -583,6 +611,7 @@ int main(void)
     test_param_apply_no_blip();
     test_new_note_first_pitch();
     test_single_mode_leaves_part_1();
+    test_restart_plays_no_stale_entry();
     test_voices_unique();
     test_drift_independent();
     test_shape();

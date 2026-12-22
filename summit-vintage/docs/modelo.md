@@ -172,16 +172,21 @@ Summit real ejecuta más lento (el calibrado del proyecto es 0,3), así que en
 el equipo pesan unas tres veces más. A esa velocidad, con MPE y los controles
 en 32, no se pierde ningún ciclo.
 
-**Lo que queda:** cuando un sonido pasa de 0 a activo, durante hasta 4 ms
-algunas voces suenan con la tabla de fábrica a cantidad 32 (los desvíos del
-Diverge original a 32, ±4 cents) hasta que el parche escribe sus entradas.
+**Al activar:** cuando un sonido pasa de 0 a activo (o cambia Single/Multi),
+las entradas de esa parte van a 0 en el acto y los valores del modelo llegan
+en los 4 ms siguientes: un arranque afinado que en seguida toma su carácter,
+nunca valores viejos de un ajuste anterior.
+
+**Lo que el modelo no ve:** la octava de cada oscilador sale de la nota sin
+el pitch bend. Con bends grandes del MPE, la parte que depende de la octava
+se calcula en la nota sin doblar: unos pocos cents de diferencia a control 32.
 
 ## Tests
 
 **En la PC** (`tests/host/run.sh`): el código del parche contra un firmware
 simulado que sigue el código documentado de `osc_pitch`, `osc_drift_update` y
 `patch_apply_osc`, en el orden real de `mod_tick` (la deriva de fábrica se
-actualiza después de las afinaciones). 34 chequeos, todos pasan. Entre ellos:
+actualiza después de las afinaciones). 35 chequeos, todos pasan. Entre ellos:
 
 - Diverge y Drift en 0: nada tocado, idéntico al original (96.000 de 96.000).
 - Parche apagado: idéntico al original, aunque los controles estén arriba.
@@ -195,6 +200,7 @@ actualiza después de las afinaciones). 34 chequeos, todos pasan. Entre ellos:
 - Cambiar cualquier parámetro de oscilador con el modelo activo: ningún salto
   y ninguna deriva de fábrica (Diverge 127, 100 y 64).
 - Apagado después de llevar los controles a 0: vuelve la tabla original.
+- Diverge 127 → 0 → 1 con notas sonando: ningún valor viejo (error 0).
 - Modo Single: la parte 2 queda intacta. Modo Multi: una parte con los
   controles en 0 queda intacta; al pasar de Single a Multi se rehacen las
   entradas.
@@ -207,7 +213,7 @@ punto flotante, ni librería de C, ni `.data`.
 **En el simulador del Summit de gipfel_mpe** (con el firmware oficial 2.2):
 
 - El parche se arma y verifica contra el firmware real, solo y junto al MPE.
-- `tests/sim/test_vintage.py`: 20 tests, todos pasan. Incluyen: con los
+- `tests/sim/test_vintage.py`: 21 tests, todos pasan. Incluyen: con los
   controles en 0 idéntico al original; los mismos mensajes al chip de sonido;
   apagado devuelve lo original (también después de llevar los controles a 0);
   cambiar un parámetro de oscilador no mueve la afinación; la primera
@@ -215,8 +221,9 @@ punto flotante, ni librería de C, ni `.data`.
   procesador y ningún milisegundo por encima de 6.000 instrucciones; ningún
   ciclo perdido a la velocidad del Summit real, con MPE y los controles en 32;
   el Filter Diverge.
-- Los dos tests de los problemas A y B se probaron con cada arreglo
-  desactivado a propósito: los dos fallan, así que de verdad los detectan.
+- Los tests de los problemas A, B y de la reactivación se probaron con cada
+  arreglo desactivado a propósito: todos fallan, así que de verdad los
+  detectan.
 - Los tests del propio MPE contra MPE + vintage (`tests/sim/vintage_as_mpe.py`):
   155 pasan. Las 3 diferencias son la etiqueta de versión, que el build
   cambia a propósito a "MPV1". Una prueba ("la parte normal suena exactamente
@@ -251,11 +258,13 @@ código ni mensajes al chip de sonido; el firmware hace exactamente lo mismo
 con otros factores.
 
 - Los factores nuevos son un sorteo con semilla fija
-  (`tools/flt_diverge_table.py`, semilla 1635): 0, −57, 35, 8, −63, 32, −61,
-  −40, −42, 51, 59, 66, −53, 70, −21, 17.
+  (`tools/flt_diverge_table.py`, semilla 6213): 19, 38, 62, −60, −58, 20,
+  −51, 30, −61, 46, −16, −65, −44, 42, 57, 41.
 - **Misma dispersión total que el original** (media cuadrática 47,1), así el
   control cubre el mismo rango. Sin patrón entre voces vecinas (correlación
-  −0,18) y las 16 distintas.
+  +0,02) y las 16 distintas.
+- **Cada motor equilibrado:** las voces 1–8 y las 9–16 promedian 0 cada una,
+  así en modo Multi ninguna parte queda más oscura que la otra.
 - **Dentro del rango de los factores originales** (−65 a 70): el chip de
   sonido nunca recibe un valor que el original no mandaría con el mismo
   control (no sabemos qué límites acepta).
@@ -302,6 +311,22 @@ arreglados y con tests:
 | **G.** Algunos tests no probaban lo que decían | Corregidos y con tests nuevos (ver Tests) |
 | **H.** Detalles de la documentación | Corregidos |
 | Filter Diverge: la tabla nueva podía mandar valores fuera del rango del original | Factores dentro de −65 a 70 |
+
+**Segunda revisión** (los arreglos y el Filter Diverge): A, B, C, E y F
+quedaron cerrados; el revisor intentó romperlos con cambio de sonido, modo
+Multi, unison, mono/legato, FixedNote, notas MPE y un barrido continuo de un
+parámetro de oscilador, y midió 0 cents en todos. Verificó en el
+desensamblado que los tres enganches pasan los registros sin tocarlos, que
+ninguno puede correr al mismo tiempo que el trabajo de cada milisegundo
+(todos vienen del bucle principal, no de una interrupción), y que el cálculo
+de la octava da lo mismo que `osc_pitch` en 36 de 36 casos. Encontró tres
+cosas más, ya arregladas:
+
+| Hallazgo | Arreglo |
+|---|---|
+| Al reactivar un sonido con notas sonando, hasta 4 ms con valores viejos (hasta 26 cents) | Las entradas van a 0 en el acto. Medido: 0 |
+| Filter Diverge: las voces 1–8 en promedio más oscuras que las 9–16 | Tabla nueva con cada mitad en promedio 0 |
+| Al apagar en modo Single, la parte 2 usaba el sonido equivocado | Misma correspondencia de partes que el firmware |
 
 **Lo que el revisor no pudo verificar:** cuánto se escaparía la deriva de
 fábrica en el equipo real (el simulador no la mueve), el margen real de

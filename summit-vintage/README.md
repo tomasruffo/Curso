@@ -19,12 +19,12 @@ compartida del firmware original:
 
 Con Diverge y Drift en 0, un sonido queda exactamente como en el original.
 
-**Estado:** armado y verificado contra el firmware oficial 2.2. Pasa 34 tests
-en la PC, 20 en el simulador del Summit de gipfel_mpe, y los tests del propio
+**Estado:** armado y verificado contra el firmware oficial 2.2. Pasa 35 tests
+en la PC, 21 en el simulador del Summit de gipfel_mpe, y los tests del propio
 MPE contra MPE + vintage (155 pasan; 3 diferencias son la etiqueta de
-versión y 1 es una prueba sensible al momento exacto de las notas). Una
-revisión independiente no encontró nada que pueda colgar el equipo; sus
-hallazgos ya están arreglados. No pierde ningún ciclo de modulación a la
+versión y 1 es una prueba sensible al momento exacto de las notas). Dos
+revisiones independientes no encontraron nada que pueda colgar el equipo;
+todos sus hallazgos ya están arreglados. No pierde ningún ciclo de modulación a la
 velocidad de procesador calibrada como la del Summit real. **Nunca** se
 instaló en un equipo (ver "Próximos pasos" en [docs/modelo.md](docs/modelo.md)).
 

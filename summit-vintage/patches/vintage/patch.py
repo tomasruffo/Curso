@@ -27,11 +27,12 @@ NAME = "vintage"
 # emulated: the only reader of these 16 bytes, at boot, playing, NRPNs, Multi
 # and program change). Stock's factors alternate in sign voice by voice; these
 # are a random spread with the same RMS, kept within stock's own -65..70 so
-# 0x4F never leaves the range stock sends (tools/flt_diverge_table.py, seed
-# 1635). FltDiverge 0 sends 853 to every voice either way: as stock.
+# 0x4F never leaves the range stock sends, and each engine's 8 voices
+# averaging 0 so neither Multi part is darker (tools/flt_diverge_table.py,
+# seed 6213). FltDiverge 0 sends 853 to every voice either way: as stock.
 FLT_DIVERGE_FACTORS = 0x08049828
 FLT_STOCK = (30, -55, 50, -35, 65, -40, 45, -60, 22, -45, 70, -65, 35, -45, 33, -22)
-FLT_VINTAGE = (0, -57, 35, 8, -63, 32, -61, -40, -42, 51, 59, 66, -53, 70, -21, 17)
+FLT_VINTAGE = (19, 38, 62, -60, -58, 20, -51, 30, -61, 46, -16, -65, -44, 42, 57, 41)
 FLT_PATCH = (FLT_DIVERGE_FACTORS, bytes(x & 0xFF for x in FLT_STOCK), bytes(x & 0xFF for x in FLT_VINTAGE),
              "FltDiverge per-voice factors (flash, read by 0x080168EE): random spread, not alternating")
 

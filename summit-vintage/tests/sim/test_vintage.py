@@ -283,6 +283,30 @@ def test_a_new_notes_first_pitch_has_its_own_entries(tmp_path_factory):
     assert checked >= 6 * 3 - 3, checked                 # most oscillators really changed note
 
 
+def test_a_part_that_starts_again_plays_no_stale_entry(tmp_path_factory):
+    """Second review: Diverge 127, then 0, then 1 with notes held. The part's
+    entries go to 0 when it starts again and the model's follow, so no pitch
+    carries a value from the earlier Diverge 127 (before: 25.8 cents)."""
+    s, _ = booted(VINTAGE, tmp_path_factory)
+    notes = (36, 43, 48, 55, 60, 67)
+    ref = base(s, notes)
+    knobs(s, 127, 0)
+    chord(s, notes, ms=100)
+    knobs(s, 0, 0)
+    t = s.time_ms
+    s.nrpn(0, 9, 1)
+    s.tick(60)
+    v = {s.voice_note(x): x for x in s.active_voices()}
+    worst = 0
+    for (voice, param), values in osc_writes(s, t).items():
+        note = next((n for n, x in v.items() if x == voice), None)
+        if note is None:
+            continue
+        clean = ref[note][param]
+        worst = max(worst, max(abs(x - clean) for x in values))
+    assert worst <= 2, worst / CENT       # stock's own Diverge 1 gives about 0.6 c
+
+
 # -- CPU ----------------------------------------------------------------------------------
 
 
