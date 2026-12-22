@@ -307,6 +307,110 @@ def test_a_part_that_starts_again_plays_no_stale_entry(tmp_path_factory):
     assert worst <= 2, worst / CENT       # stock's own Diverge 1 gives about 0.6 c
 
 
+# -- envelope peaks per voice: level and mod envelope depth -------------------------------
+
+PEAKS = (0x40, 0x43, 0x46)                               # amp, mod env 1, mod env 2
+PEAK_SITES = {0x08016FC6, 0x08016FDE, 0x08016FF6}        # after voice_alloc's three peak writes
+FPGA_VOICE_WRITE = 0x08012B94
+
+
+def peak_session(s, diverge=0, drift=0):
+    """Notes in poly, unison 2 and mono legato, each at its own velocity, with
+    velocity-sensitive envelopes: (voice, param, value) of every peak write."""
+    knobs(s, diverge, drift)
+    s.nrpn(0, 55, 127)                                   # the envelopes' Velocity amounts
+    s.nrpn(0, 60, 96)
+    s.nrpn(0, 64, 20)                                    # (below 64: inverted)
+    s.tick(40)
+    t = s.time_ms
+    vel = iter(range(5, 128, 3))
+
+    def play(notes):
+        for n in notes:
+            s.note_on(n, velocity=next(vel))
+            s.tick(30)
+            s.note_off(n)
+            s.tick(30)
+
+    play((36, 48, 55, 60, 64, 67, 72, 79, 84, 91, 96, 60, 48, 36, 72, 84, 60, 64))   # every voice
+    s.nrpn(0, 3, 2)                                      # unison 2
+    s.tick(40)
+    play((48, 60, 72))
+    s.nrpn(0, 3, 0)
+    s.nrpn(0, 2, 1)                                      # a mono mode, legato
+    s.tick(40)
+    s.note_on(48, velocity=next(vel))
+    s.tick(30)
+    s.note_on(55, velocity=next(vel))
+    s.tick(30)
+    s.note_off(55)
+    s.note_off(48)
+    s.tick(40)
+    s.nrpn(0, 2, 3)
+    s.tick(40)
+    return [(e.target, e.param, e.value) for e in s.fpga_events(param=PEAKS) if e.time_ms >= t]
+
+
+def test_only_voice_alloc_writes_envelope_peaks(stock):
+    """The three hooked writes are the only way the peaks reach the FPGA."""
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R1
+
+    callers = collections.Counter()
+
+    def hit(uc, address, size, user):
+        if uc.reg_read(UC_ARM_REG_R1) in PEAKS:
+            callers[uc.reg_read(UC_ARM_REG_LR) & ~1] += 1
+
+    h = stock.board.uc.hook_add(UC_HOOK_CODE, hit, begin=FPGA_VOICE_WRITE, end=FPGA_VOICE_WRITE)
+    writes = peak_session(stock)
+    stock.board.uc.hook_del(h)
+    assert set(callers) == PEAK_SITES, {hex(a): n for a, n in callers.items()}
+    assert sum(callers.values()) == len(writes) >= 3 * 24   # no other path (the queue) sends them
+
+
+def test_envelope_peaks_at_diverge_0_are_stock(stock, vint):
+    assert peak_session(vint, 0, 64) == peak_session(stock, 0, 64)
+
+
+def test_envelope_peaks_per_voice(stock, vint):
+    """Diverge 32: the same writes in the same order; each value at most
+    stock's (never below half), a fixed fraction per voice and envelope; the
+    loudest voice as stock, the others within 16.8 % (level) or 3 % (mod
+    envelope depth) below."""
+    ref = peak_session(stock, 32, 0)
+    got = peak_session(vint, 32, 0)
+    assert [w[:2] for w in got] == [w[:2] for w in ref]
+    pairs = collections.defaultdict(list)
+    for (v, p, x), (_, _, y) in zip(ref, got):
+        assert x // 2 <= y <= x, (v, p, x, y)
+        pairs[(v, p)].append((x, y))
+    frac = {}
+    for k, xy in pairs.items():
+        x0, y0 = max(xy)
+        if x0 < 256:
+            continue
+        f = y0 / x0                                        # this voice's fraction, from its largest peak
+        assert all(abs(y - x * f) <= 1.5 for x, y in xy), (k, f, xy)   # the same for every note
+        frac[k] = f
+    level = {v: f for (v, p), f in frac.items() if p == 0x40}
+    depth = [f for (v, p), f in frac.items() if p != 0x40]
+    assert len(level) == 16
+    assert max(level.values()) == 1.0                      # the loudest voice: stock's
+    assert min(level.values()) >= 1 - 0.168 - 0.001
+    assert max(level.values()) - min(level.values()) > 0.04
+    assert depth and min(depth) >= 1 - 0.03 - 0.001
+    vint.board.write(_blob_of(vint).address("vintage_off"), b"\x01")
+    try:
+        assert peak_session(vint, 32, 0) == peak_session(stock, 32, 0)   # off: stock's
+    finally:
+        vint.board.write(_blob_of(vint).address("vintage_off"), b"\x00")
+
+
+def _blob_of(s):
+    return next(blob for (sim, blob) in _cache.values() if sim is s)
+
+
 # -- CPU ----------------------------------------------------------------------------------
 
 

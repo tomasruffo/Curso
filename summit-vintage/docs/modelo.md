@@ -1,8 +1,7 @@
 # Modelo vintage de osciladores: Diverge y Drift
 
 Este documento explica qué hace el parche `vintage`, en qué datos se basa
-cada número, cómo se aplica dentro del firmware, qué se probó y qué falta
-para las mejoras siguientes (#3, #4 y el filtro).
+cada número, cómo se aplica dentro del firmware, qué se probó y qué falta.
 
 ## Qué cambia
 
@@ -20,8 +19,11 @@ lectura de `osc_drift_update` en 0x08013844):
   octavas.
 
 Con el parche, esos dos controles manejan un modelo de un oscilador analógico
-real (clase Prophet-5 / OB-Xa). Si un sonido tiene Diverge y Drift en 0,
-suena exactamente igual que en el original.
+real (clase Prophet-5 / OB-Xa). Diverge, además, le da a cada voz su propio
+volumen y su propia profundidad de envolventes, apenas distintos (ver
+[Volumen y envolventes por voz](#volumen-y-envolventes-por-voz-3-4-y-5)).
+Si un sonido tiene Diverge y Drift en 0, suena exactamente igual que en el
+original.
 
 ## El modelo
 
@@ -152,19 +154,25 @@ Las reglas, y cómo se cumplen:
 1. **En 0, igual al original.** Con Diverge y Drift en 0, el parche no
    escribe nada. En la PC: 96.000 de 96.000 afinaciones iguales, la tabla y
    los valores sin tocar. En el simulador: igual que el firmware original.
-2. **Cero mensajes nuevos al chip de sonido.** El parche no manda nada; el
-   firmware manda la afinación como siempre. En el simulador, los mismos
-   tipos de mensaje y la misma cantidad que el original.
-3. **No toca el manejo de notas** ni las envolventes, y no reemplaza ninguna
-   función de afinación: tres enganches de una llamada cada uno, que llaman
-   primero a la función original (o a la del MPE) y después hacen su parte.
+2. **Cero mensajes nuevos al chip de sonido.** El firmware manda la
+   afinación como siempre. Los únicos mensajes que pasan por el parche son
+   los 3 niveles de envolvente que el firmware ya manda al empezar cada
+   nota: el parche hace ese mismo envío, a la misma voz y al mismo
+   parámetro, con un valor que nunca supera al original. En el simulador,
+   los mismos tipos de mensaje y la misma cantidad que el original; en la
+   PC se verifica que el código del parche llama al chip de sonido desde
+   una sola función.
+3. **No toca el manejo de notas** ni los tiempos de las envolventes, y no
+   reemplaza ninguna función de afinación: seis enganches de una llamada
+   cada uno, que llaman a la función original (o a la del MPE) y hacen su
+   parte antes o después.
 4. **Todo con límites:** ±127 en la tabla (±49,6 cents).
    `vintage_clamp_hits` cuenta cada vez que actúa el límite; en 30 minutos
    simulados a control 32 quedó en 0.
 5. **No cambia cómo se guardan los sonidos ni los settings.**
 
 Además: usa solo enteros y no usa memoria con valor inicial (el armador de
-parches la rechaza). Ocupa 2,2 KB de código y 1,2 KB de RAM (hay 64 KB
+parches la rechaza). Ocupa 2,5 KB de código y 1,2 KB de RAM (hay 64 KB
 libres de cada uno). En el simulador usa cerca de 0,1 % del procesador con
 los controles en 0 y 0,5 % con los controles en 32, y ningún milisegundo
 pasa de 6.000 instrucciones. Esas cifras son a una instrucción por ciclo; el
@@ -186,7 +194,7 @@ se calcula en la nota sin doblar: unos pocos cents de diferencia a control 32.
 **En la PC** (`tests/host/run.sh`): el código del parche contra un firmware
 simulado que sigue el código documentado de `osc_pitch`, `osc_drift_update` y
 `patch_apply_osc`, en el orden real de `mod_tick` (la deriva de fábrica se
-actualiza después de las afinaciones). 35 chequeos, todos pasan. Entre ellos:
+actualiza después de las afinaciones). 47 chequeos, todos pasan. Entre ellos:
 
 - Diverge y Drift en 0: nada tocado, idéntico al original (96.000 de 96.000).
 - Parche apagado: idéntico al original, aunque los controles estén arriba.
@@ -201,19 +209,26 @@ actualiza después de las afinaciones). 35 chequeos, todos pasan. Entre ellos:
   y ninguna deriva de fábrica (Diverge 127, 100 y 64).
 - Apagado después de llevar los controles a 0: vuelve la tabla original.
 - Diverge 127 → 0 → 1 con notas sonando: ningún valor viejo (error 0).
+- Volumen y envolventes por voz: con Diverge en 0 o el parche apagado, los
+  valores del original; con Diverge arriba, un solo envío por envolvente,
+  nunca por encima del original ni por debajo de la mitad, la misma
+  fracción en cada nota de una voz, cada parte según su propio Diverge.
 - Modo Single: la parte 2 queda intacta. Modo Multi: una parte con los
   controles en 0 queda intacta; al pasar de Single a Multi se rehacen las
   entradas.
 - 30 minutos simulados: temperatura y deriva estables, sin usar el límite.
 
 Con `GIPFEL=<carpeta de gipfel_mpe>` también compila para el Cortex-M4 con
-los flags del proyecto y verifica que no haya llamadas al chip de sonido, ni
-punto flotante, ni librería de C, ni `.data`.
+los flags del proyecto y verifica que la única llamada al chip de sonido sea
+`fpga_voice_write` desde `vintage_env_write`, y que no haya punto flotante,
+librería de C ni `.data`. (Ese chequeo tenía un error: por cómo estaba
+escrito el comando, nunca podía fallar. Está arreglado y probado con una
+llamada de más agregada a propósito.)
 
 **En el simulador del Summit de gipfel_mpe** (con el firmware oficial 2.2):
 
 - El parche se arma y verifica contra el firmware real, solo y junto al MPE.
-- `tests/sim/test_vintage.py`: 21 tests, todos pasan. Incluyen: con los
+- `tests/sim/test_vintage.py`: 24 tests, todos pasan. Incluyen: con los
   controles en 0 idéntico al original; los mismos mensajes al chip de sonido;
   apagado devuelve lo original (también después de llevar los controles a 0);
   cambiar un parámetro de oscilador no mueve la afinación; la primera
@@ -221,15 +236,23 @@ punto flotante, ni librería de C, ni `.data`.
   procesador y ningún milisegundo por encima de 6.000 instrucciones; ningún
   ciclo perdido a la velocidad del Summit real, con MPE y los controles en 32;
   el Filter Diverge.
-- Los tests de los problemas A, B y de la reactivación se probaron con cada
-  arreglo desactivado a propósito: todos fallan, así que de verdad los
-  detectan.
+- Volumen y envolventes por voz, en el simulador con notas en poly, unison
+  y mono legato, cada una con su velocity: las 3 escrituras enganchadas son
+  las únicas que mandan esos valores al chip de sonido (ninguna otra ruta,
+  tampoco la cola); con Diverge en 0, iguales al original; con Diverge 32,
+  las mismas escrituras en el mismo orden, cada valor como mucho el
+  original, una fracción fija por voz, y la voz más fuerte igual al
+  original.
+- Los tests de los problemas A, B, de la reactivación y del volumen por voz
+  se probaron con cada arreglo desactivado (o roto) a propósito: todos
+  fallan, así que de verdad los detectan.
 - Los tests del propio MPE contra MPE + vintage (`tests/sim/vintage_as_mpe.py`):
-  155 pasan. Las 3 diferencias son la etiqueta de versión, que el build
+  156 pasan. Las 3 diferencias son la etiqueta de versión, que el build
   cambia a propósito a "MPV1". Una prueba ("la parte normal suena exactamente
   como el original") depende del momento exacto de cada nota: el MPE solo
-  falla igual si la entrada llega 0,2 ms más tarde, y MPE + vintage pasa si
-  llega 0,05 ms más tarde. En esa prueba los controles están en 0.
+  falla igual si la entrada llega 0,2 ms más tarde, así que según el código
+  armado pasa o no; en la última corrida pasó. En esa prueba los controles
+  están en 0.
 
 **Límite del simulador:** el Drift de fábrica no se mueve nunca en el
 simulador (su fuente de números al azar da 0 ahí), así que no se puede
@@ -291,6 +314,67 @@ Límites:
 - Sigue sin haber deriva del filtro. Agregarla sí necesitaría mensajes nuevos
   al chip de sonido (unos pocos por segundo).
 
+## Volumen y envolventes por voz (#3, #4 y #5)
+
+Cómo funciona en el original (firmware y simulador):
+
+- Los **tiempos** de las envolventes (ataque, caída, sostenido, relajación)
+  se mandan **una vez por parte**, a un destino común (0x1A, parámetros
+  0x15–0x1D y 0x29): el chip de sonido calcula la misma envolvente para
+  todas las voces de la parte. El firmware nunca manda tiempos a una voz.
+- Al empezar cada nota, `voice_alloc` manda a esa voz el **nivel máximo** de
+  sus 3 envolventes ya con la velocity aplicada: volumen (0x40), envolvente
+  de modulación 1 (0x43) y 2 (0x46), de 0 a 0x7FFF (0x08016FC2, 0x08016FDA,
+  0x08016FF2). Con el control Velocity de la envolvente en 64 (sin efecto de
+  velocity) es siempre 0x7FFF, el máximo.
+- Que el chip de sonido use ese valor como amplitud lineal es inferido: el
+  firmware eleva la velocity al cuadrado antes de mandarla (velocity 64 →
+  26 %), la ley habitual para una amplitud lineal.
+
+Qué hace el parche, solo con Diverge por encima de 0:
+
+- En esos 3 envíos, cada voz manda su nivel un poco más bajo, por una
+  fracción fija propia. **Nunca más alto que el original**, porque el
+  original ya puede estar en el máximo; y nunca menos de la mitad. La voz
+  con el sorteo más bajo queda igual que el original.
+- La fracción sale de los valores por voz que el modelo ya sortea al
+  arrancar, con una semilla fija: **cada voz tiene siempre el mismo
+  carácter**, cada vez que se prende el equipo (#5), como un instrumento
+  real. Escala con Diverge igual que la afinación (32 típico, 64 el doble).
+- En modo Multi, cada parte según su propio Diverge.
+
+| Valor | A Diverge 32 | A Diverge 64 | Fuente | Tipo |
+|---|---|---|---|---|
+| Volumen por voz | de 0 a −8,6 % (0 a −0,8 dB), −0,4 dB en promedio | de 0 a −1,7 dB | OB-Xf (emulación de Oberheim OB-X): "Level Slop", ±8,4 % al azar por voz en su valor por defecto. Acá, el mismo rango total (16,8 %) hacia abajo | estimación de otra emulación |
+| Profundidad de las envolventes de modulación | de 0 a −2,2 % | de 0 a −4,4 % | Sin datos. Pequeña a propósito: en un analógico la fija una resistencia de 1 % y el amplificador de cada voz, y una envolvente de modulación puede ir a la afinación (24 semitonos × 2 % = medio semitono) | supuesto |
+| Tiempos de las envolventes | — | — | Profit-5: 3 % entre voces (CEM) y 8 % (SSM), según el manual de servicio 3.4. **No se puede hacer:** el chip de sonido recibe los tiempos por parte; habría que mandar mensajes nuevos a registros que el original nunca usa | no aplicable |
+
+Los valores de cada voz a Diverge 32 (volumen; envolventes 1 y 2):
+
+| Voz | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Volumen (dB) | −0,5 | 0 | −0,2 | −0,3 | −0,7 | −0,6 | −0,1 | −0,4 | −0,3 | −0,4 | −0,5 | −0,7 | −0,4 | −0,2 | −0,1 | −0,8 |
+| Env 1 (%) | −0,8 | −0,9 | −0,9 | −1,6 | −0,2 | −2,1 | −1,5 | −1,9 | −0,6 | −1,6 | −1,9 | 0 | −1,3 | −0,8 | −1,3 | −0,5 |
+| Env 2 (%) | −0,6 | −0,9 | −0,2 | −0,4 | −0,7 | −0,3 | −2,2 | −1,2 | −1,1 | −0,7 | −1,4 | 0 | −1,1 | −1,1 | −1,0 | −0,7 |
+
+Qué se escucha: con notas repetidas y arpegios (el Summit rota las voces),
+cada nota sale apenas más fuerte o más suave que la anterior, como en un
+analógico. En un acorde, las notas no pesan todas igual. Es sutil a
+propósito.
+
+Límites:
+
+- Los tiempos de las envolventes siguen iguales para todas las voces (ver
+  la tabla).
+- Con Diverge arriba, el volumen promedio baja unos 0,4 dB (a 32), porque
+  ninguna voz puede pasar del original.
+- Si una envolvente de modulación va a la afinación, la diferencia entre
+  voces se escucha como afinación (hasta medio semitono con 24 semitonos de
+  profundidad a Diverge 32).
+- El rango del volumen sale de otra emulación, no de una medición. El banco
+  de pruebas de gipfel_mpe (`tools/hwrig`) puede medir el nivel de cada voz
+  en el equipo.
+
 ## Revisión independiente
 
 Un agente nuevo, sin el contexto de esta conversación, revisó el parche
@@ -334,24 +418,17 @@ procesador del Summit, la hoja de datos completa del AS3340 (sitio bloqueado
 en esta sesión), si los sonidos de fábrica usan Diverge o Drift, y qué
 límites acepta el chip de sonido en el registro del filtro.
 
-## Base para las mejoras siguientes
+## Lo que queda por hacer
 
-El modelo ya genera, al arrancar, valores aleatorios por voz que todavía no
-se usan, para que las próximas mejoras no cambien el carácter que ya existe
-(`struct vintage_voice`: `env_u[3]`, `level_u`, `cutoff_u`). Los perfiles ya
-tienen la dispersión de envolventes y de filtro de cada familia de chips.
-
-- **#5 Voces únicas + error por octava:** hecho como parte del Diverge.
-- **#3 Envolventes por voz.** Dato: dispersión de tiempos entre voces de 8 %
-  en el Prophet-5 rev1/2 y 3 % en CEM (Profit-5, según el manual de servicio
-  3.4). Falta encontrar cómo recibe el chip de sonido los tiempos de cada
-  envolvente. Lo aprendido acá aplica: buscar primero si el firmware ya
-  tiene un valor por voz que se pueda aprovechar, antes de agregar código o
-  mensajes.
-- **#4 Volumen y brillo por voz.** La velocity se manda una vez por nota
-  (`0x66`, valor `vel << 8`, observado). El plan seguro: en ese único envío,
-  sumar un desvío chico por voz (`level_u`) y limitarlo siempre entre 1 y 127.
-  Falta ubicar ese envío en `voice_alloc` y probar qué cambia en el sonido.
+- **#5 Voces únicas + error por octava:** hecho (afinación, volumen y
+  envolventes, con carácter fijo por voz).
+- **#3 Envolventes por voz:** hecha la profundidad; los **tiempos** no se
+  pueden variar sin mandar mensajes nuevos al chip de sonido.
+- **#4 Volumen por voz:** hecho.
+- **Deriva del filtro con el tiempo:** necesitaría mandar mensajes nuevos al
+  chip de sonido (unos pocos por segundo). No está hecha.
+- El valor `cutoff_u` de cada voz queda reservado: el corrimiento fijo del
+  filtro por voz ya lo hace el Filter Diverge.
 
 ## Próximos pasos
 
@@ -360,4 +437,5 @@ tienen la dispersión de envolventes y de filtro de cada familia de chips.
 2. **Probarlo en el equipo** con el banco de pruebas, siguiendo las reglas de
    gipfel_mpe (`docs/hardware.md`): solo con una imagen armada y verificada
    por `scripts/build-image.sh` en su entorno con el compilador fijado.
-3. Después, #4 y #3.
+3. Medir en el equipo el volumen de cada voz y comparar con la tabla de
+   arriba.

@@ -21,7 +21,13 @@
  * The octave the model needs comes from the note, the oscillator's offsets
  * and the master tune, as osc_pitch sums them (without bend and Diverge).
  *
- * Nothing else changes: no osc_pitch wrapper, no FPGA write, no note
+ * Diverge also lowers each voice's envelope peaks a little, by a fixed
+ * fraction of its own (vintage_peak): voice_alloc's three peak writes at a
+ * note start (0x08016FC2 amp, 0x08016FDA mod env 1, 0x08016FF2 mod env 2)
+ * call vintage_env_write instead, which makes the same write with a value
+ * never above stock's.
+ *
+ * Nothing else changes: no osc_pitch wrapper, no other FPGA write, no note
  * handling. A part with both knobs at 0 is not touched; in Single mode only
  * part 0 is. vintage_off puts stock's table and amounts back.
  */
@@ -164,6 +170,21 @@ uint32_t vintage_apply_osc(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3)
     if (!vintage_off && have_stock)
         set_amounts();
     return ret;
+}
+
+/* Hook: voice_alloc's three envelope peak writes at a note start. Same
+ * voice, same parameter, the peak lowered by the voice's own fraction for
+ * its part's Diverge; anything else goes through unchanged. */
+void vintage_env_write(uint8_t target, uint16_t param, int32_t value)
+{
+    uint32_t env = param == 0x40 ? 0 : param == 0x43 ? 1 : param == 0x46 ? 2 : 3;
+    if (env < 3 && !vintage_off && have_stock && target < 16
+        && value >= 0 && value <= VINTAGE_PEAK_MAX) {
+        uint32_t a = vintage_amount(knob(part_of(target), PATCH_DIVERGE));
+        if (a)
+            value = (int32_t)vintage_peak(target, env, a, (uint32_t)value);
+    }
+    fpga_voice_write(target, param, value);
 }
 
 /* From the voice_alloc hook: the voice's entries for its new note, before

@@ -132,6 +132,25 @@ static void tick(void)
 }
 
 /* voice_alloc giving voice v a new note: voice_glide (hooked), then its osc_pitch calls. */
+/* The FPGA writes the patch makes (only vintage_env_write may make any). */
+static uint32_t fpga_writes;
+static uint8_t fpga_last_target;
+static uint16_t fpga_last_param;
+static int32_t fpga_last_value;
+void fpga_voice_write(uint8_t target, uint16_t param, int32_t value)
+{
+    fpga_writes++;
+    fpga_last_target = target;
+    fpga_last_param = param;
+    fpga_last_value = value;
+}
+
+/* The envelope peaks voice_alloc sends after its osc_pitch calls (stock:
+ * env_peak(velocity, the envelope's Velocity knob)); the test chooses them. */
+static int32_t note_peak[3] = {0x7FFF, 0x7FFF, 0x7FFF};
+static int32_t peak_sent[16][3];
+static const uint16_t PEAK_PARAM[3] = {0x40, 0x43, 0x46};
+
 static void note_on(uint32_t v, int midi)
 {
     set_note(v, midi);
@@ -140,6 +159,14 @@ static void note_on(uint32_t v, int midi)
     memcpy(table_played, diverge_rand, 48);
     for (uint32_t o = 0; o < 3; o++)
         osc_pitch(OSC[o], part_of(v));
+    for (uint32_t e = 0; e < 3; e++) {
+        uint32_t before = fpga_writes;
+        vintage_env_write((uint8_t)v, PEAK_PARAM[e], note_peak[e]);
+        if (fpga_writes != before + 1 || fpga_last_target != v || fpga_last_param != PEAK_PARAM[e])
+            peak_sent[v][e] = -1;          /* not exactly one write, to the same voice and param */
+        else
+            peak_sent[v][e] = fpga_last_value;
+    }
 }
 
 /* What stock would play: its own table, and its amounts and drift from the knobs. */
@@ -599,6 +626,137 @@ static void test_limits_and_long_run(void)
     check(bsd > 0.7 && bsd < 1.3 && bmax < 6 * 65536, "1/f wander stays bounded, sd about 1", " (sd %.2f, max %.2f)", bsd, bmax / 65536.0);
 }
 
+/* Envelope peaks per voice: Diverge 0 or vintage_off sends stock's peaks;
+ * with Diverge up, one write each, never above stock's, a fixed fraction per
+ * voice within the documented range, the same for every note on that voice. */
+static void test_envelope_peaks(void)
+{
+    static const int32_t peaks[] = {0x7FFF, 20472, 512, 1, 0};
+    reset_world();
+    set_knobs(0, 0, 64);                                      /* Drift only */
+    for (int t = 0; t < 2; t++)
+        tick();
+    int same = 1;
+    for (uint32_t k = 0; k < 5; k++)
+        for (uint32_t v = 0; v < 16; v++) {
+            note_peak[0] = note_peak[1] = note_peak[2] = peaks[k];
+            note_on(v, 60);
+            for (uint32_t e = 0; e < 3; e++)
+                same &= peak_sent[v][e] == peaks[k];
+        }
+    check(same, "envelope peaks: Diverge 0, one write each, stock's values", NULL, 0, 0);
+
+    set_knobs(0, 32, 0);
+    tick();
+    vintage_off = 1;
+    same = 1;
+    for (uint32_t v = 0; v < 16; v++) {
+        note_peak[0] = note_peak[1] = note_peak[2] = 0x7FFF;
+        note_on(v, 60);
+        for (uint32_t e = 0; e < 3; e++)
+            same &= peak_sent[v][e] == 0x7FFF;
+    }
+    vintage_off = 0;
+    check(same, "envelope peaks: patch off, stock's values", NULL, 0, 0);
+
+    /* Diverge 32: the fraction per voice, from the full peak. */
+    double lo[3] = {1, 1, 1}, hi[3] = {0, 0, 0}, sum[3] = {0, 0, 0};
+    int ok = 1, steady = 1, monotone = 1;
+    for (uint32_t v = 0; v < 16; v++) {
+        note_peak[0] = note_peak[1] = note_peak[2] = 0x7FFF;
+        note_on(v, 48);
+        int32_t first[3] = {peak_sent[v][0], peak_sent[v][1], peak_sent[v][2]};
+        for (uint32_t e = 0; e < 3; e++) {
+            double f = first[e] / 32767.0;
+            ok &= first[e] >= 0 && first[e] <= 0x7FFF;
+            lo[e] = f < lo[e] ? f : lo[e];
+            hi[e] = f > hi[e] ? f : hi[e];
+            sum[e] += f;
+        }
+        for (int n = 0; n < 5; n++) {                         /* other notes, later: the same */
+            for (int t = 0; t < 7; t++)
+                tick();
+            note_on(v, 36 + 12 * n);
+            for (uint32_t e = 0; e < 3; e++)
+                steady &= peak_sent[v][e] == first[e];
+        }
+        for (uint32_t k = 1; k < 5; k++) {                    /* lower peaks: never raised, order kept */
+            note_peak[0] = note_peak[1] = note_peak[2] = peaks[k];
+            note_on(v, 60);
+            for (uint32_t e = 0; e < 3; e++)
+                monotone &= peak_sent[v][e] >= 0 && peak_sent[v][e] <= peaks[k]
+                            && peak_sent[v][e] >= peaks[k] / 2;
+        }
+    }
+    check(ok, "envelope peaks, Diverge 32: one write each, within 0..0x7FFF", NULL, 0, 0);
+    check(steady, "envelope peaks: the same fraction for every note on a voice", NULL, 0, 0);
+    check(monotone, "envelope peaks: never above stock's, never below half", NULL, 0, 0);
+    check(lo[0] >= 1 - 0.168 - 1e-4 && hi[0] <= 1 && hi[0] - lo[0] > 0.06,
+          "level per voice at Diverge 32: within 0..-16.8 %, spread out",
+          " (%.1f %% to %.1f %%)", 100 * (lo[0] - 1), 100 * (hi[0] - 1));
+    check(hi[0] == 1 && sum[0] / 16 > 1 - 0.168 * 0.5 && sum[0] / 16 < 1 - 0.168 * 0.1,
+          "level per voice at Diverge 32: the loudest voice as stock, a few % lower on average",
+          " (%.1f %%)", 100 * (sum[0] / 16 - 1), 0);
+    check(lo[1] >= 1 - 0.03 - 1e-4 && lo[2] >= 1 - 0.03 - 1e-4 && hi[1] - lo[1] > 0.005,
+          "mod envelope depth per voice at Diverge 32: within 0..-3 %",
+          " (env 1 down to %.2f %%, env 2 down to %.2f %%)", 100 * (lo[1] - 1), 100 * (lo[2] - 1));
+
+    /* Voices differ from each other (each its own fixed fraction). */
+    double before = 0;
+    note_peak[0] = 0x7FFF;
+    note_on(5, 60);
+    before = peak_sent[5][0];
+    int other = 0;
+    for (uint32_t v = 0; v < 16; v++)
+        if (v != 5 && peak_sent[v][0] != before)
+            other = 1;
+    check(other, "level per voice: voices differ from each other", NULL, 0, 0);
+
+    /* Diverge 64 twice the fraction; 127 never below half. */
+    set_knobs(0, 64, 0);
+    tick();
+    double lo64 = 1;
+    for (uint32_t v = 0; v < 16; v++) {
+        note_peak[0] = 0x7FFF;
+        note_on(v, 60);
+        double f = peak_sent[v][0] / 32767.0;
+        lo64 = f < lo64 ? f : lo64;
+    }
+    set_knobs(0, 127, 0);
+    tick();
+    double lo127 = 1;
+    for (uint32_t v = 0; v < 16; v++) {
+        note_peak[0] = 0x7FFF;
+        note_on(v, 60);
+        double f = peak_sent[v][0] / 32767.0;
+        lo127 = f < lo127 ? f : lo127;
+    }
+    check(lo64 >= 1 - 2 * 0.168 - 1e-4 && 1 - lo64 > 1.5 * (1 - lo[0]),
+          "level per voice at Diverge 64: about twice as far", " (lowest %.1f %%)", 100 * (lo64 - 1), 0);
+    check(lo127 >= 0.5 - 1e-4, "level per voice at Diverge 127: never below half", " (lowest %.1f %%)",
+          100 * (lo127 - 1), 0);
+
+    /* Multi: Part B's voices follow Part B's Diverge only. */
+    multi_mode = 1;
+    set_knobs(0, 0, 0);                                       /* in Multi: 0 = Part A, 1 = Part B */
+    set_knobs(1, 0, 0);
+    tick();
+    set_knobs(0, 32, 0);                                      /* Part A up, Part B at 0 */
+    tick();
+    int partb_stock = 1, parta_moved = 0;
+    for (uint32_t v = 0; v < 16; v++) {
+        note_peak[0] = 0x7FFF;
+        note_on(v, 60);
+        if (v >= 8)
+            partb_stock &= peak_sent[v][0] == 0x7FFF;
+        else
+            parta_moved |= peak_sent[v][0] != 0x7FFF;
+    }
+    multi_mode = 0;
+    check(partb_stock && parta_moved, "envelope peaks in Multi: each part by its own Diverge", NULL, 0, 0);
+    note_peak[0] = note_peak[1] = note_peak[2] = 0x7FFF;
+}
+
 int main(void)
 {
     for (int i = 0; i < 48; i++)
@@ -617,6 +775,7 @@ int main(void)
     test_shape();
     test_multi();
     test_limits_and_long_run();
+    test_envelope_peaks();
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;
 }

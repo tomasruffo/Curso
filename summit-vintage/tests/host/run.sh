@@ -30,9 +30,19 @@ if [[ -n "${GIPFEL:-}" ]]; then
     done
     arm-none-eabi-size -t "$out"/vintage_model.o "$out"/vintage_hooks.o "$out"/vintage_inner_stock.o
     echo "undefined symbols (must be firmware or MPE symbols only):"
-    arm-none-eabi-nm -u "$out"/*.o | awk 'NF==2 {print "  " $2}' | sort -u
-    if arm-none-eabi-nm -u "$out"/*.o | grep -qi "fpga\|__aeabi_f\|__aeabi_d\|memcpy\|memset"; then
-        echo "FAIL: FPGA call, float helper or libc call found" >&2
+    undefined="$(arm-none-eabi-nm -u "$out"/*.o | awk 'NF==2 {print $2}' | sort -u)"
+    printf '  %s\n' $undefined
+    # (Captured first: with pipefail, grep -q closing the pipe early would hide a match.)
+    if printf '%s\n' $undefined | grep -i "fpga\|__aeabi_f\|__aeabi_d\|memcpy\|memset" | grep -vx "fpga_voice_write" >/dev/null; then
+        echo "FAIL: an FPGA call other than fpga_voice_write, a float helper or a libc call" >&2
+        exit 1
+    fi
+    # fpga_voice_write only from vintage_env_write, which stands in for stock's own call.
+    callers="$(arm-none-eabi-objdump -dr "$out"/*.o | awk '
+        /^[0-9a-f]+ <[^>]+>:$/ { fn = $2 }
+        /R_ARM_THM_(CALL|JUMP24)[ \t]+fpga_voice_write/ { print fn }' | sort -u)"
+    if [[ "$callers" != "<vintage_env_write>:" ]]; then
+        echo "FAIL: fpga_voice_write called from: ${callers:-nowhere}" >&2
         exit 1
     fi
     for f in "$out"/*.o; do
@@ -42,5 +52,5 @@ if [[ -n "${GIPFEL:-}" ]]; then
             exit 1
         fi
     done
-    echo "ok    no FPGA calls, no float helpers, no libc, no .data"
+    echo "ok    only FPGA call: fpga_voice_write in vintage_env_write; no float helpers, no libc, no .data"
 fi

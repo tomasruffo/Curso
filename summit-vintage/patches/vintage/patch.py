@@ -47,12 +47,18 @@ SOURCES = ["vintage_model.c", "vintage_hooks.c", "vintage_inner_stock.c"]
 MOD_UPDATE = 0x080140C4
 VOICE_GLIDE = 0x08013914
 PATCH_APPLY_OSC = 0x08017874
+FPGA_VOICE_WRITE = 0x08012B94
 
 # (kind, site, expected original, patch symbol, why). patches/mpe/patch.py
 # hooks the first two sites too (mpe_mod_update, mpe_alloc_glide); with_mpe.py
 # chains them. Nothing else calls patch_apply_osc (0x08017B54 is its one caller).
+# The three envelope peak writes are voice_alloc's only writes of 0x40/0x43/0x46
+# (and env_peak 0x08013318 is called only there); MPE hooks none of them.
 HOOKS = [
     ("bl", 0x0801457E, MOD_UPDATE, "vintage_mod_update", "mod_tick -> mod_update(1), last part update of the tick"),
     ("bl", 0x08016F5C, VOICE_GLIDE, "vintage_alloc_glide", "voice_alloc: voice chosen, before osc_pitch"),
     ("bl", 0x08017B54, PATCH_APPLY_OSC, "vintage_apply_osc", "param apply: patch_apply_osc puts the knobs' amounts back"),
+    ("bl", 0x08016FC2, FPGA_VOICE_WRITE, "vintage_env_write", "voice_alloc: amp envelope peak (0x40) at note start"),
+    ("bl", 0x08016FDA, FPGA_VOICE_WRITE, "vintage_env_write", "voice_alloc: mod envelope 1 peak (0x43) at note start"),
+    ("bl", 0x08016FF2, FPGA_VOICE_WRITE, "vintage_env_write", "voice_alloc: mod envelope 2 peak (0x46) at note start"),
 ]

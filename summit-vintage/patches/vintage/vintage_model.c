@@ -47,6 +47,7 @@ static const struct vintage_profile PROFILES[VINTAGE_PROFILES] = {
 
 static struct vintage_osc oscs[VINTAGE_N];
 static struct vintage_voice voices[VINTAGE_VOICES];
+static int16_t peak_u_min[3];               /* the lowest draw of each peak: that voice keeps stock's */
 static int32_t global_temp;
 static uint32_t rng;
 static uint8_t inited;
@@ -97,6 +98,14 @@ void vintage_init(void)
             w->env_u[e] = (int16_t)rnd_bell();
         w->level_u = (int16_t)rnd_bell();
         w->cutoff_u = (int16_t)rnd_bell();
+    }
+    for (uint32_t e = 0; e < 3; e++) {
+        int16_t m = 32767;
+        for (uint32_t v = 0; v < VINTAGE_VOICES; v++) {
+            int16_t u = e == 0 ? voices[v].level_u : voices[v].env_u[e];
+            m = u < m ? u : m;
+        }
+        peak_u_min[e] = m;
     }
     global_temp = rnd_bell() * 5;              /* about sd 1 degC */
 }
@@ -237,5 +246,24 @@ int32_t vintage_offset(uint32_t v, uint32_t o, uint32_t div_amount,
 }
 
 const struct vintage_osc *vintage_osc_state(uint32_t i) { return &oscs[i % VINTAGE_N]; }
+/* ---- envelope peaks --------------------------------------------------- */
+
+uint32_t vintage_peak(uint32_t v, uint32_t env, uint32_t amount, uint32_t peak)
+{
+    if (peak > VINTAGE_PEAK_MAX || env > 2)
+        return peak;
+    const struct vintage_voice *w = &voices[v & 15];
+    int32_t u = env == 0 ? w->level_u : w->env_u[env];
+    uint32_t r = (uint32_t)(u - peak_u_min[env]) >> 1;  /* 0 (the loudest voice) .. 32767 */
+    uint32_t range = env == 0 ? VINTAGE_LEVEL_RANGE_Q15 : VINTAGE_DEPTH_RANGE_Q15;
+    uint32_t most = (range * amount) >> 5;              /* this voice's fraction at r = 1, Q15 */
+    if (most > 32768)
+        most = 32768;
+    uint32_t cut = (most * r) >> 15;
+    if (cut > 32768 - VINTAGE_PEAK_MIN_Q15)
+        cut = 32768 - VINTAGE_PEAK_MIN_Q15;
+    return (peak * (32768 - cut)) >> 15;
+}
+
 const struct vintage_voice *vintage_voice_state(uint32_t v) { return &voices[v & 15]; }
 int32_t vintage_global_temp(void) { return global_temp; }

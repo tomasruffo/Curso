@@ -16,15 +16,20 @@ compartida del firmware original:
 - **Filter Diverge realista (#7):** el filtro de cada voz se corre al azar,
   como en un equipo real, en vez de alternar brillante/oscuro voz por voz.
   Son 16 bytes del firmware; con FltDiverge en 0, igual al original.
+- **Volumen y envolventes por voz (#3, #4):** con Diverge arriba, cada voz
+  suena apenas más suave que otras (hasta 0,8 dB a Diverge 32, según OB-Xf)
+  y sus envolventes de modulación llegan un poco menos lejos (hasta 2 %),
+  siempre lo mismo para cada voz. Los tiempos de las envolventes no se
+  pueden variar por voz en el Summit.
 
 Con Diverge y Drift en 0, un sonido queda exactamente como en el original.
 
-**Estado:** armado y verificado contra el firmware oficial 2.2. Pasa 35 tests
-en la PC, 21 en el simulador del Summit de gipfel_mpe, y los tests del propio
-MPE contra MPE + vintage (155 pasan; 3 diferencias son la etiqueta de
-versión y 1 es una prueba sensible al momento exacto de las notas). Dos
-revisiones independientes no encontraron nada que pueda colgar el equipo;
-todos sus hallazgos ya están arreglados. No pierde ningún ciclo de modulación a la
+**Estado:** armado y verificado contra el firmware oficial 2.2. Pasa 47 tests
+en la PC, 24 en el simulador del Summit de gipfel_mpe, y los tests del propio
+MPE contra MPE + vintage (156 pasan; las 3 diferencias son la etiqueta de
+versión). Dos revisiones independientes no encontraron nada que pueda colgar
+el equipo; todos sus hallazgos ya están arreglados. El volumen y las
+envolventes por voz son posteriores a esas revisiones. No pierde ningún ciclo de modulación a la
 velocidad de procesador calibrada como la del Summit real. **Nunca** se
 instaló en un equipo. Cómo instalarlo vos, y cómo volver al original:
 [docs/instalar.md](docs/instalar.md).
