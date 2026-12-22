@@ -57,7 +57,7 @@ struct vintage_profile {
  * scaled by the profile when used (so a profile change needs no redraw). */
 struct vintage_osc {
     int16_t bias_u, scale_u, tempco_u, reset_u;
-    int32_t band[2];            /* 1/f wander: ~0.08 Hz and ~0.6 Hz bands, Q16, sd 1 */
+    int32_t band[2];            /* 1/f wander: ~0.1 Hz and ~0.4 Hz bands, Q16, sd 1 */
 };
 
 /* Character of one voice. Only temp is used now; the rest is drawn at
@@ -104,11 +104,22 @@ const struct vintage_osc *vintage_osc_state(uint32_t i);
 const struct vintage_voice *vintage_voice_state(uint32_t v);
 int32_t vintage_global_temp(void);
 
-/* Once per tick, after mod_tick's mod_update(1) and before its FPGA writes
- * (vintage_hooks.c). The hook itself is vintage_mod_update, in
- * vintage_inner_stock.c (calls mod_update) or vintage_inner_mpe.c (calls the
- * MPE patch's mpe_mod_update), then this. */
+/* The firmware side (vintage_hooks.c), reached through three hooks:
+ *
+ *   vintage_mod_update   mod_tick's mod_update(1), once per tick, before its
+ *                        FPGA writes: vintage_after_tick
+ *   vintage_alloc_glide  voice_alloc's voice_glide, after the voice is chosen
+ *                        and before its osc_pitch calls: vintage_note_start
+ *   vintage_apply_osc    the param-apply routine's patch_apply_osc, which puts
+ *                        the knobs' own amounts back: set ours again at once
+ *
+ * vintage_mod_update and vintage_alloc_glide are in vintage_inner_stock.c
+ * (calling mod_update / voice_glide) or vintage_inner_mpe.c (calling the MPE
+ * patch's mpe_mod_update / mpe_alloc_glide). */
 void vintage_after_tick(void);
+void vintage_note_start(uint32_t voice, uint32_t part);
 void vintage_mod_update(uint32_t part);
+void vintage_alloc_glide(uint32_t part);
+uint32_t vintage_apply_osc(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3);
 
 #endif

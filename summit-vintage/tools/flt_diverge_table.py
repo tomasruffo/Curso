@@ -8,9 +8,10 @@ NRPN 0:48) changes is
 
 and stock's 16 factors alternate in sign voice by voice (one voice brighter,
 the next darker), so notes that take consecutive voices alternate too. The
-vintage patch replaces them with a bell-shaped random spread, as a real
-instrument's voice cards would have, with the same overall spread (RMS), so
-the knob covers the same range.
+vintage patch replaces them with a random spread, as a real instrument's
+voice cards would have, with the same overall spread (RMS), so the knob
+covers the same range, and within stock's own -65..70, so the FPGA never
+gets a value stock wouldn't send.
 
     python3 -I tools/flt_diverge_table.py          print the table and its checks
     python3 -I tools/flt_diverge_table.py --check  exit 1 if the table in the
@@ -54,8 +55,10 @@ def problems(t):
         out.append(f"RMS {rms(t):.1f} not within 5 % of stock's {rms(STOCK):.1f}")
     if abs(sum(t) / len(t)) > 2:
         out.append(f"mean {sum(t) / len(t):.2f} not about 0")
-    if max(abs(x) for x in t) > 90:
-        out.append("a factor above 90")
+    # Within stock's own factors (-65..70), so param 0x4F never leaves the
+    # range stock sends at the same knob (the FPGA's own limits are unknown).
+    if min(t) < min(STOCK) or max(t) > max(STOCK):
+        out.append(f"a factor outside stock's {min(STOCK)}..{max(STOCK)}")
     if len(set(t)) != len(t):
         out.append("two voices share a factor")
     if abs(lag1(t)) > 0.3:

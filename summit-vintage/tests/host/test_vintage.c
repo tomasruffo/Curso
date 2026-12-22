@@ -1,14 +1,20 @@
 /* Host tests for the vintage patch: the patch's own C (vintage_model.c,
  * vintage_hooks.c, vintage_inner_stock.c) against a stand-in firmware that
  * follows the documented code (gipfel_mpe docs/findings, "The osc_pitch
- * struct", and osc_drift_update at 0x08013844):
+ * struct"; osc_drift_update at 0x08013844; patch_apply_osc; mod_tick's
+ * order as read in the disassembly):
  *
- *   osc_drift[3p + o] = (walk >> 23) x drift_amount[p] >> 7      every tick
- *   sum = note + diverge_amount[p] x diverge_rand[3v + o] >> 5 + osc_drift[3p + o]
- *   out = (s16) sum x 0x5555 >> 14                              (4,096 per octave)
+ *   osc_pitch:  note = FixedNote ? (FixedNote - 1) << 8 : voice_pitch_out[v]
+ *               sum  = note + offset[p] - 0x3C00 + master_tune
+ *                      + diverge_amount[p] x diverge_rand[3v + o] >> 5 + osc_drift[3p + o]
+ *               out  = (s16) sum x 0x5555 >> 14                (4,096 per octave)
+ *   mod_tick:   osc_pitch for every voice and oscillator, then osc_drift_update
+ *               (osc_drift = (walk >> 23) x drift_amount >> 7), then mod_update(0),
+ *               mod_update(1) -- the hook
+ *   voice_alloc: voice_glide -- the hook -- then osc_pitch x 3 for the new voice
+ *   param apply: patch_apply_osc (diverge_amount, drift_amount = the knobs) -- the hook
  *
- * One tick: stock's drift update, osc_pitch for every voice and oscillator,
- * then mod_update(1), which the patch hooks. Build and run: tests/host/run.sh
+ * Build and run: tests/host/run.sh
  */
 
 #include <math.h>
@@ -24,6 +30,8 @@
 volatile uint8_t multi_mode;
 volatile uint8_t voice_loop_index;
 volatile uint8_t voice_note[16];
+volatile uint16_t voice_pitch_out[16];
+volatile int16_t master_tune = -1487;        /* the default tune */
 uint8_t patches[3][0x201];
 uint8_t diverge_amount[2];
 uint16_t drift_amount[2];
@@ -32,21 +40,43 @@ int8_t diverge_rand[48];
 _Alignas(8) uint8_t osc1_pitch[0xC + 64], osc2_pitch[0xC + 64], osc3_pitch[0xC + 64];
 static uint8_t *const OSC[3] = { osc1_pitch, osc2_pitch, osc3_pitch };
 static int8_t STOCK_TABLE[48];
-static int32_t note_sum[16];                 /* the note term, 8.8 semitones */
-static int32_t stock_walk[6];                /* stock's drift walk (osc_drift_update's state) */
-static int8_t table_played[48];              /* the table as this tick's osc_pitch read it */
+static int32_t stock_walk[6];                /* osc_drift_update's state */
+static int8_t table_played[48];              /* the table as the last osc_pitch calls read it */
+static int32_t walk_played[6];               /* stock's walk as the osc_drift they read came from */
+static uint8_t knob_at_update[2], knob_played[2];  /* the Drift knob when that osc_drift was made */
 
 static int32_t to_out(int32_t sum) { return ((int32_t)(int16_t)sum * 0x5555) >> 14; }
+
+static uint32_t part_of(uint32_t v) { return multi_mode && v >= 8 ? 1 : 0; }
+static const uint8_t *patch_of(uint32_t p) { return multi_mode ? patches[1 + p] : patches[p ? 2 : 0]; }
+
+/* The sum without Diverge and Drift. */
+static int32_t clean_sum(uint32_t v, uint32_t o)
+{
+    uint32_t p = part_of(v);
+    int32_t note = OSC[o][8 + p] ? (OSC[o][8 + p] - 1) << 8 : voice_pitch_out[v];
+    int16_t off;
+    memcpy(&off, OSC[o] + 4 + 2 * p, 2);
+    return note + off - 0x3C00 + master_tune;
+}
 
 void osc_pitch(uint8_t *osc, uint32_t part)
 {
     uint32_t v = voice_loop_index & 15, o = osc[0] % 3, p = part & 1;
-    int32_t sum = note_sum[v] + ((diverge_amount[p] * diverge_rand[3 * v + o]) >> 5) + osc_drift[3 * p + o];
-    int32_t out = to_out(sum);
+    int32_t out = to_out(clean_sum(v, o) + ((diverge_amount[p] * diverge_rand[3 * v + o]) >> 5) + osc_drift[3 * p + o]);
     memcpy(osc + 0xC + 4 * v, &out, 4);
 }
 
 void mod_update(uint32_t part) { (void)part; }
+void voice_glide(uint32_t part) { (void)part; }
+
+uint32_t patch_apply_osc(uint32_t part, uint32_t r1, uint32_t r2, uint32_t r3)
+{
+    (void)r1, (void)r2, (void)r3;
+    diverge_amount[part & 1] = patch_of(part & 1)[0x2B];
+    drift_amount[part & 1] = patch_of(part & 1)[0x2C];
+    return 0;
+}
 
 static int32_t out_of(uint32_t v, uint32_t o)
 {
@@ -57,20 +87,22 @@ static int32_t out_of(uint32_t v, uint32_t o)
 
 static void set_note(uint32_t v, int midi)   /* C4 = 60: sum -1,983 */
 {
-    note_sum[v] = -1983 + (midi - 60) * 256;
+    voice_pitch_out[v] = (uint16_t)(midi << 8);
     voice_note[v] = (uint8_t)midi;
 }
 
-static uint32_t part_of(uint32_t v) { return multi_mode && v >= 8 ? 1 : 0; }
-
-/* As a knob or NRPN does: the patch byte, then patch_apply_osc's amounts. */
+/* A knob or NRPN: the patch byte, then the param-apply routine's call of
+ * patch_apply_osc, which the patch hooks. */
 static void set_knobs(uint32_t part, int div, int drift)
 {
-    patches[(multi_mode ? 1 : 0) + part][0x2B] = (uint8_t)div;
-    patches[(multi_mode ? 1 : 0) + part][0x2C] = (uint8_t)drift;
-    diverge_amount[part] = (uint8_t)div;
-    drift_amount[part] = (uint16_t)drift;
+    uint8_t *patch = (uint8_t *)patch_of(part);
+    patch[0x2B] = (uint8_t)div;
+    patch[0x2C] = (uint8_t)drift;
+    vintage_apply_osc(part, 0, 0, 0);
 }
+
+/* Any other oscillator parameter change: patch_apply_osc again. */
+static void reapply(uint32_t part) { vintage_apply_osc(part, 0, 0, 0); }
 
 static unsigned stock_rng = 12345;
 static void stock_drift_update(void)         /* moves on its own, as on the synth */
@@ -80,32 +112,44 @@ static void stock_drift_update(void)         /* moves on its own, as on the synt
         stock_walk[i] += ((int32_t)(stock_rng >> 1) - (1 << 30) - stock_walk[i]) >> 6;
         osc_drift[i] = (int8_t)(((stock_walk[i] >> 23) * drift_amount[i / 3]) >> 7);
     }
+    knob_at_update[0] = patch_of(0)[0x2C];
+    knob_at_update[1] = patch_of(1)[0x2C];
 }
 
-/* One mod_tick. */
+/* One mod_tick, in the firmware's order. */
 static void tick(void)
 {
-    stock_drift_update();
+    memcpy(table_played, diverge_rand, 48);
+    memcpy(walk_played, stock_walk, sizeof walk_played);
+    memcpy(knob_played, knob_at_update, sizeof knob_played);
     for (uint32_t v = 0; v < 16; v++) {
         voice_loop_index = (uint8_t)v;
         for (uint32_t o = 0; o < 3; o++)
             osc_pitch(OSC[o], part_of(v));
     }
-    memcpy(table_played, diverge_rand, 48);
+    stock_drift_update();
     vintage_mod_update(1);
 }
 
-/* What stock would play now: its own table and its amounts from the knobs. */
+/* voice_alloc giving voice v a new note: voice_glide (hooked), then its osc_pitch calls. */
+static void note_on(uint32_t v, int midi)
+{
+    set_note(v, midi);
+    voice_loop_index = (uint8_t)v;
+    vintage_alloc_glide(part_of(v));
+    memcpy(table_played, diverge_rand, 48);
+    for (uint32_t o = 0; o < 3; o++)
+        osc_pitch(OSC[o], part_of(v));
+}
+
+/* What stock would play: its own table, and its amounts and drift from the knobs. */
 static int32_t stock_out(uint32_t v, uint32_t o)
 {
     uint32_t p = part_of(v);
-    const uint8_t *patch = patches[(multi_mode ? 1 : 0) + p];
-    int8_t drift = (int8_t)(((stock_walk[3 * p + o] >> 23) * patch[0x2C]) >> 7);
-    return to_out(note_sum[v] + ((patch[0x2B] * STOCK_TABLE[3 * v + o]) >> 5) + drift);
+    const uint8_t *patch = patch_of(p);
+    int8_t drift = (int8_t)(((walk_played[3 * p + o] >> 23) * knob_played[p]) >> 7);
+    return to_out(clean_sum(v, o) + ((patch[0x2B] * STOCK_TABLE[3 * v + o]) >> 5) + drift);
 }
-
-/* The pitch without any Diverge or Drift. */
-static int32_t clean_out(uint32_t v) { return to_out(note_sum[v]); }
 
 static double cents(int32_t units) { return units / 3.41333; }
 
@@ -126,32 +170,39 @@ static void reset_world(void)
 {
     multi_mode = 0;
     memset(patches, 0, sizeof patches);
-    diverge_amount[0] = diverge_amount[1] = 0;
-    drift_amount[0] = drift_amount[1] = 0;
-    vintage_off = 0;
     vintage_profile = VINTAGE_CEM3340;
     vintage_key_scale = 0;
-    vintage_clamp_hits = 0;
-    memcpy(diverge_rand, STOCK_TABLE, 48);
     for (uint32_t v = 0; v < 16; v++)
         set_note(v, 60);
-    for (uint8_t o = 0; o < 3; o++)          /* +0: the oscillator index */
+    for (uint8_t o = 0; o < 3; o++) {        /* +0 index, +4/+6 offsets, +8/+9 FixedNote */
+        int16_t off = -496;
+        memset(OSC[o], 0, 0xC);
         OSC[o][0] = o;
-    tick();                                  /* settle: knobs 0, nothing applied */
+        memcpy(OSC[o] + 4, &off, 2);
+        memcpy(OSC[o] + 6, &off, 2);
+    }
+    patch_apply_osc(0, 0, 0, 0);
+    patch_apply_osc(1, 0, 0, 0);
+    vintage_off = 1;                         /* the patch puts stock back and forgets its state */
+    tick();
+    vintage_off = 0;
+    tick();
+    vintage_clamp_hits = 0;
 }
 
 /* ---- tests ------------------------------------------------------------ */
 
 /* Knobs at 0: the patch touches nothing and every pitch is stock's. With
  * the patch off, the same even with the knobs up, stock's Diverge and
- * Drift included. */
+ * Drift included. Switched off at any time, stock's table comes back. */
 static void test_off_is_stock(void)
 {
     reset_world();
     long diff = 0;
     for (int t = 0; t < 2000; t++) {
-        for (uint32_t v = 0; v < 16; v++)
-            set_note(v, 36 + (int)((v * 5 + t / 20) % 48));
+        if (t % 20 == 0)
+            for (uint32_t v = 0; v < 16; v++)
+                note_on(v, 36 + (int)((v * 5 + t / 20) % 48));
         tick();
         for (uint32_t v = 0; v < 16; v++)
             for (uint32_t o = 0; o < 3; o++)
@@ -172,19 +223,36 @@ static void test_off_is_stock(void)
     check(diff == 0 && !memcmp(diverge_rand, STOCK_TABLE, 48), "patch switched off: identical to stock, knobs up",
           " (%g of %g differ)", (double)diff, 2000.0 * 48);
 
-    /* On, then switched off at run time: stock's table and amounts come back. */
+    /* On, then off at run time: stock's table and the knobs' amounts back. */
     vintage_off = 0;
-    for (int t = 0; t < 50; t++)
+    for (int t = 0; t < 60; t++)
         tick();
     int was_on = memcmp(diverge_rand, STOCK_TABLE, 48) != 0 && diverge_amount[0] == 32 && drift_amount[0] == 0;
     vintage_off = 1;
     tick();
     check(was_on && !memcmp(diverge_rand, STOCK_TABLE, 48) && diverge_amount[0] == 64 && drift_amount[0] == 100,
           "switched off while on: stock's table and amounts back", NULL, 0, 0);
+
+    /* On, knobs to 0, then off: the table still comes back (review C). */
+    vintage_off = 0;
+    for (int t = 0; t < 60; t++)
+        tick();
+    set_knobs(0, 0, 0);
+    tick();
+    vintage_off = 1;
+    tick();
+    set_knobs(0, 64, 0);
+    tick();
+    diff = 0;
+    for (uint32_t v = 0; v < 16; v++)
+        for (uint32_t o = 0; o < 3; o++)
+            diff += out_of(v, o) != stock_out(v, o);
+    check(!memcmp(diverge_rand, STOCK_TABLE, 48) && diff == 0, "knobs to 0, then off: stock's table back too", NULL, 0, 0);
+    vintage_off = 0;
 }
 
-/* Knobs up: stock's shared drift is off, each pitch is the note plus its own
- * table entry, within +-50 cents. */
+/* Knobs up: stock's shared drift is off and each pitch is the note plus its
+ * own table entry, every tick, the first one included. */
 static void test_model_through_the_table(void)
 {
     reset_world();
@@ -192,25 +260,105 @@ static void test_model_through_the_table(void)
     int amounts = 1, drift_off = 1, exact = 1, in_range = 1, moved = 0;
     for (int t = 0; t < 1000; t++) {
         tick();
-        if (t == 0)
-            continue;   /* this tick's osc_pitch ran before the patch saw the knobs */
         amounts &= diverge_amount[0] == 32 && drift_amount[0] == 0;
         for (int i = 0; i < 3; i++)
             drift_off &= osc_drift[i] == 0;
         for (uint32_t v = 0; v < 16; v++)
             for (uint32_t o = 0; o < 3; o++) {
                 int32_t x = out_of(v, o);
-                exact &= x == to_out(note_sum[v] + table_played[3 * v + o]);
-                double c = cents(x - clean_out(v));
+                exact &= x == to_out(clean_sum(v, o) + table_played[3 * v + o]);
+                double c = cents(x - to_out(clean_sum(v, o)));
                 in_range &= fabs(c) <= 50.0;
                 moved += fabs(c) > 0.05;
             }
     }
     check(amounts, "diverge_amount 32 and drift_amount 0 while on", NULL, 0, 0);
     check(drift_off, "stock's shared drift is 0", NULL, 0, 0);
-    check(exact, "each pitch = note + its own table entry", NULL, 0, 0);
+    check(exact, "each pitch = note + its own table entry, from the first tick", NULL, 0, 0);
     check(in_range, "offset within +-50 cents", NULL, 0, 0);
-    check(moved > 999 * 48 / 2, "the model moves the pitches", " (%g of %g moved)", (double)moved, 999.0 * 48);
+    check(moved > 1000 * 48 / 2, "the model moves the pitches", " (%g of %g moved)", (double)moved, 1000.0 * 48);
+
+    int all = 1;
+    for (uint32_t i = 0; i < 48; i++)
+        all &= diverge_rand[i] == vintage_entry(vintage_cents_q8(i, 32, 32, to_out(clean_sum(i / 3, i % 3))))
+               || abs(diverge_rand[i] - vintage_entry(vintage_cents_q8(i, 32, 32, to_out(clean_sum(i / 3, i % 3))))) <= 1;
+    check(all, "after starting, every entry is the model's", NULL, 0, 0);
+}
+
+/* Review A: any oscillator parameter change re-runs patch_apply_osc, which
+ * puts the knobs' amounts back; the patch sets its own again at once, so no
+ * tick plays the knob x the model's entries, nor stock's drift. */
+static void test_param_apply_no_blip(void)
+{
+    static const int knob_sets[][2] = { { 127, 0 }, { 100, 64 }, { 64, 32 } };
+    for (int k = 0; k < 3; k++) {
+        reset_world();
+        for (uint32_t v = 0; v < 16; v++)
+            note_on(v, 24 + 5 * (int)v);
+        set_knobs(0, knob_sets[k][0], knob_sets[k][1]);
+        int worst = 0, drift_leak = 0;
+        for (int t = 0; t < 600; t++) {
+            if (t % 7 == 3)
+                reapply(0);
+            tick();
+            for (int i = 0; i < 3; i++)
+                drift_leak |= osc_drift[i] != 0;
+            for (uint32_t v = 0; v < 16; v++)
+                for (uint32_t o = 0; o < 3; o++) {
+                    int d = abs(out_of(v, o) - to_out(clean_sum(v, o) + table_played[3 * v + o]));
+                    if (d > worst)
+                        worst = d;
+                }
+        }
+        char what[96];
+        snprintf(what, sizeof what, "oscillator params re-applied at Diverge %d / Drift %d: no blip, no stock drift",
+                 knob_sets[k][0], knob_sets[k][1]);
+        check(worst == 0 && !drift_leak, what, " (worst %g unit(s)%.0s)", worst, 0);
+    }
+}
+
+/* Review B: a new note's first pitch, from voice_alloc, already has the
+ * model's entries for that note (no tick in between). */
+static void test_new_note_first_pitch(void)
+{
+    reset_world();
+    for (uint32_t v = 0; v < 16; v++)
+        note_on(v, 24 + (int)v);              /* C1..D#2 */
+    set_knobs(0, 127, 0);
+    for (int t = 0; t < 100; t++)
+        tick();
+    int worst = 0;
+    for (uint32_t v = 0; v < 16; v++) {
+        note_on(v, 96 + (int)v);              /* C7..D#8, first pitch now */
+        for (uint32_t o = 0; o < 3; o++) {
+            int32_t want = to_out(clean_sum(v, o) + vintage_entry(vintage_cents_q8(3 * v + o, vintage_amount(127), 0,
+                                                                                  to_out(clean_sum(v, o)))));
+            int d = abs(out_of(v, o) - want);
+            if (d > worst)
+                worst = d;
+        }
+    }
+    check(worst == 0, "a new note's first pitch has its own entries (Diverge 127, C1 -> C8)", " (worst %g unit(s)%.0s)", worst, 0);
+}
+
+/* Review F: in Single mode only part 0 is touched, whatever the Part A/B
+ * buffers hold. */
+static void test_single_mode_leaves_part_1(void)
+{
+    reset_world();
+    patches[1][0x2B] = 64;                    /* Part A / B buffers, not playing */
+    patches[2][0x2B] = 64;
+    patches[2][0x2C] = 64;
+    diverge_amount[1] = 7;                    /* whatever stock left there */
+    drift_amount[1] = 9;
+    set_knobs(0, 0, 0);
+    for (int t = 0; t < 100; t++) {
+        if (t % 9 == 0)
+            reapply(0);
+        tick();
+    }
+    check(diverge_amount[1] == 7 && drift_amount[1] == 9 && !memcmp(diverge_rand, STOCK_TABLE, 48),
+          "Single mode, knobs 0: part 1 and the table untouched", NULL, 0, 0);
 }
 
 /* Every one of the 16 voices has its own character (stock's voices 8-15
@@ -218,8 +366,6 @@ static void test_model_through_the_table(void)
 static void test_voices_unique(void)
 {
     reset_world();
-    set_knobs(0, 32, 0);
-    tick();
     int same = 0;
     for (uint32_t i = 0; i < 24; i++) {
         const struct vintage_osc *a = vintage_osc_state(i), *b = vintage_osc_state(i + 24);
@@ -245,7 +391,7 @@ static void test_drift_independent(void)
         tick();
         if (t % EVERY == 0) {
             for (uint32_t v = 0; v < 16; v++)
-                s[v][n] = cents(out_of(v, 0) - clean_out(v));
+                s[v][n] = cents(out_of(v, 0) - to_out(clean_sum(v, 0)));
             n++;
         }
     }
@@ -302,8 +448,6 @@ static void test_shape(void)
     }
     check(sqrt(sd7) > 1.5 * sqrt(sd4), "Diverge spreads more three octaves up (tracking)", " (C4 %.2f c, C7 %.2f c rms)", sqrt(sd4), sqrt(sd7));
 
-    /* Flat top end near 8.4 kHz: the offset at hi + at the mirror note
-     * below C4 - 2 x at C4 cancels the residual and the linear tracking. */
     int32_t hi = VINTAGE_C0 + (int32_t)(log2(8400.0 / 16.3516) * 4096);
     int32_t lo = 2 * c4 - hi;
     for (int prof = 0; prof < 2; prof++) {
@@ -339,34 +483,8 @@ static void test_shape(void)
     check(round_ok, "table entry = the offset in 1/256 semitone, rounded, +-127", NULL, 0, 0);
 }
 
-/* A new note gets its entries in the same tick, at the new note's pitch;
- * knobs turned up give every entry at once. */
-static void test_new_note_and_start(void)
-{
-    reset_world();
-    for (uint32_t v = 0; v < 16; v++)
-        set_note(v, 36);
-    tick();
-    set_knobs(0, 64, 0);
-    tick();
-    int all = 1;
-    for (uint32_t i = 0; i < 48; i++)
-        all &= diverge_rand[i] == vintage_entry(vintage_cents_q8(i, 64, 0, out_of(i / 3, i % 3)));
-    check(all, "knobs turned up: every entry written in the first tick", NULL, 0, 0);
-
-    for (int t = 0; t < 10; t++)
-        tick();
-    set_note(5, 96);                          /* C2 -> C7 */
-    tick();
-    int ok = 1;
-    for (uint32_t o = 0; o < 3; o++) {
-        int8_t want = vintage_entry(vintage_cents_q8(15 + o, 64, 0, to_out(note_sum[5])));
-        ok &= abs(diverge_rand[15 + o] - want) <= 1;
-    }
-    check(ok, "a new note's entries follow in the same tick", NULL, 0, 0);
-}
-
-/* Multi mode: each part reads its own sound's knobs; Part A at 0 is not touched. */
+/* Multi mode: each part reads its own sound's knobs; Part A at 0 is not
+ * touched. Switching Single -> Multi redoes the entries. */
 static void test_multi(void)
 {
     reset_world();
@@ -389,6 +507,22 @@ static void test_multi(void)
     }
     check(a_diff == 0 && a_table == 0 && diverge_amount[0] == 0, "Multi: Part A (knobs 0) not touched, plays as stock", " (%g differ)", (double)a_diff, 0);
     check(b_diff > 200 * 24 / 2, "Multi: Part B (knobs 32) uses the model", " (%g of %g differ)", (double)b_diff, 200.0 * 24);
+
+    /* Single with the model on, then Multi with Part A on: Part A's entries redone within a few ticks. */
+    reset_world();
+    set_knobs(0, 64, 0);
+    for (int t = 0; t < 60; t++)
+        tick();
+    multi_mode = 1;
+    set_knobs(0, 32, 0);
+    set_knobs(1, 0, 0);
+    for (int t = 0; t < 6; t++)
+        tick();
+    int ok = 1;
+    for (uint32_t i = 0; i < 24; i++)
+        ok &= abs(diverge_rand[i] - vintage_entry(vintage_cents_q8(i, 32, 0, to_out(clean_sum(i / 3, i % 3))))) <= 0;
+    check(ok, "Single -> Multi: Part A's entries redone within 6 ticks", NULL, 0, 0);
+    multi_mode = 0;
 }
 
 /* Limits, and 30 minutes at normal settings. */
@@ -400,15 +534,14 @@ static void test_limits_and_long_run(void)
     vintage_profile = VINTAGE_SSM2030;
     int ok = 1;
     for (int t = 0; t < 60000; t++) {
-        for (uint32_t v = 0; v < 16; v++)
-            set_note(v, v & 1 ? 0 : 120);
+        if (t % 50 == 0)
+            for (uint32_t v = 0; v < 16; v++)
+                note_on(v, v & 1 ? 0 : 120);
         tick();
-        if (t == 0)
-            continue;
         for (uint32_t v = 0; v < 16; v++)
             for (uint32_t o = 0; o < 3; o++) {
                 int32_t x = out_of(v, o);
-                ok &= x >= -43691 && x <= 43689 && fabs(cents(x - clean_out(v))) <= 50.0;
+                ok &= x >= -43691 && x <= 43689 && fabs(cents(x - to_out(clean_sum(v, o)))) <= 50.0;
             }
     }
     check(ok, "extreme settings: within +-50 c and osc_pitch's range", " (limit used %g times, as expected%.0s)", vintage_clamp_hits, 0);
@@ -421,7 +554,7 @@ static void test_limits_and_long_run(void)
     for (int t = 0; t < 30 * 60 * 1000; t++) {
         if (t % 1000 == 0)
             for (uint32_t v = 0; v < 16; v++)
-                set_note(v, 24 + (int)((v * 7 + t / 1000) % 72));   /* C1..B6, a new note every second */
+                note_on(v, 24 + (int)((v * 7 + t / 1000) % 72));   /* C1..B6, a new note every second */
         tick();
         if (t % 100 == 0) {
             int32_t g = vintage_global_temp(), b = vintage_osc_state(t / 100 % 48)->band[0];
@@ -447,10 +580,12 @@ int main(void)
     memcpy(diverge_rand, STOCK_TABLE, 48);
     test_off_is_stock();
     test_model_through_the_table();
+    test_param_apply_no_blip();
+    test_new_note_first_pitch();
+    test_single_mode_leaves_part_1();
     test_voices_unique();
     test_drift_independent();
     test_shape();
-    test_new_note_and_start();
     test_multi();
     test_limits_and_long_run();
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);

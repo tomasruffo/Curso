@@ -4,14 +4,18 @@ The sound's Diverge and Drift knobs drive a model of real analog VCOs
 (Prophet-5 / OB-Xa class) instead of stock's fixed table and shared walk.
 With both knobs at 0 a sound plays exactly as stock.
 
-  bl hook:     mod_tick's mod_update(1) -> vintage_mod_update: mod_update(1),
+  bl hooks:    mod_tick's mod_update(1) -> vintage_mod_update: mod_update(1),
                then once per tick the model's offsets into stock's own
-               per-voice table (diverge_rand), vintage_hooks.c
+               per-voice table (diverge_rand), vintage_hooks.c;
+               voice_alloc's voice_glide -> vintage_alloc_glide: a new note's
+               entries before its first osc_pitch;
+               the param-apply routine's patch_apply_osc -> vintage_apply_osc:
+               our amounts again right after it puts the knobs' back
   byte patches: version labels "VNT1"; the 16 per-voice Filter Diverge
                factors (a random spread instead of stock's alternating one)
 
 For MPE and the model together use with_mpe.py instead: MPE hooks the same
-mod_update(1) call.
+mod_update(1) and voice_alloc glide calls.
 """
 
 SOURCE = "summit-firmware-2.2-build2121.syx"
@@ -22,11 +26,12 @@ NAME = "vintage"
 # sends 853 + FltDiverge x factor >> 5 as the voice's param 0x4F (observed;
 # emulated: the only reader of these 16 bytes, at boot, playing, NRPNs, Multi
 # and program change). Stock's factors alternate in sign voice by voice; these
-# are a bell-shaped random spread with the same RMS (tools/flt_diverge_table.py,
-# seed 5). FltDiverge 0 sends 853 to every voice either way: as stock.
+# are a random spread with the same RMS, kept within stock's own -65..70 so
+# 0x4F never leaves the range stock sends (tools/flt_diverge_table.py, seed
+# 1635). FltDiverge 0 sends 853 to every voice either way: as stock.
 FLT_DIVERGE_FACTORS = 0x08049828
 FLT_STOCK = (30, -55, 50, -35, 65, -40, 45, -60, 22, -45, 70, -65, 35, -45, 33, -22)
-FLT_VINTAGE = (-36, -35, 49, -87, 11, -85, 68, 27, 80, -5, 36, 5, -16, 25, -40, 2)
+FLT_VINTAGE = (0, -57, 35, 8, -63, 32, -61, -40, -42, 51, 59, 66, -53, 70, -21, 17)
 FLT_PATCH = (FLT_DIVERGE_FACTORS, bytes(x & 0xFF for x in FLT_STOCK), bytes(x & 0xFF for x in FLT_VINTAGE),
              "FltDiverge per-voice factors (flash, read by 0x080168EE): random spread, not alternating")
 
@@ -39,9 +44,14 @@ PATCHES = [
 SOURCES = ["vintage_model.c", "vintage_hooks.c", "vintage_inner_stock.c"]
 
 MOD_UPDATE = 0x080140C4
+VOICE_GLIDE = 0x08013914
+PATCH_APPLY_OSC = 0x08017874
 
-# (kind, site, expected original, patch symbol, why); the site is the one
-# patches/mpe/patch.py hooks with mpe_mod_update.
+# (kind, site, expected original, patch symbol, why). patches/mpe/patch.py
+# hooks the first two sites too (mpe_mod_update, mpe_alloc_glide); with_mpe.py
+# chains them. Nothing else calls patch_apply_osc (0x08017B54 is its one caller).
 HOOKS = [
     ("bl", 0x0801457E, MOD_UPDATE, "vintage_mod_update", "mod_tick -> mod_update(1), last part update of the tick"),
+    ("bl", 0x08016F5C, VOICE_GLIDE, "vintage_alloc_glide", "voice_alloc: voice chosen, before osc_pitch"),
+    ("bl", 0x08017B54, PATCH_APPLY_OSC, "vintage_apply_osc", "param apply: patch_apply_osc puts the knobs' amounts back"),
 ]

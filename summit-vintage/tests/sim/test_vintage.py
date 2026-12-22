@@ -196,14 +196,91 @@ def test_no_fpga_writes_of_its_own(stock, vint):
 def test_switched_off_puts_stock_back(stock, tmp_path_factory):
     s, blob = booted(VINTAGE, tmp_path_factory)
     stock_table = table(stock)
-    knobs(s, 32, 32)
+    knobs(s, 50, 40)                       # not 32: the knob must differ from the table amount
     chord(s)
     assert table(s) != stock_table
     s.board.write(blob.address("vintage_off"), b"\x01")
     s.tick(5)
     assert table(s) == stock_table
-    assert s.board.read(DIVERGE_AMOUNT, 1)[0] == 32                      # the knob's own value
-    assert struct.unpack("<H", s.board.read(DRIFT_AMOUNT, 2))[0] == 32
+    assert s.board.read(DIVERGE_AMOUNT, 1)[0] == 50                      # the knobs' own values
+    assert struct.unpack("<H", s.board.read(DRIFT_AMOUNT, 2))[0] == 40
+    s.board.write(blob.address("vintage_off"), b"\x00")
+
+
+def test_switched_off_after_knobs_at_zero_puts_stock_back(stock, tmp_path_factory):
+    """Review C: the table comes back even when the knobs went to 0 first."""
+    s, blob = booted(VINTAGE, tmp_path_factory)
+    stock_table = table(stock)
+    knobs(s, 50, 0)
+    chord(s)
+    knobs(s, 0, 0)
+    s.board.write(blob.address("vintage_off"), b"\x01")
+    s.tick(5)
+    assert table(s) == stock_table
+    s.board.write(blob.address("vintage_off"), b"\x00")
+
+
+# -- review A and B: re-applied parameters, a new note's first pitch ---------------------
+
+
+def osc_writes(s, since):
+    """(voice, param) -> the values of each oscillator pitch write since then."""
+    out = collections.defaultdict(list)
+    for e in s.fpga_events(param=(0x000, 0x001, 0x002)):
+        if e.time_ms >= since and e.target < 0x10:
+            out[(e.target, e.param)].append(e.value)
+    return out
+
+
+def test_oscillator_parameter_changes_make_no_pitch_blip(tmp_path_factory):
+    """Review A: changing an oscillator parameter re-runs patch_apply_osc,
+    which puts the knobs' amounts back. With Diverge 127 and Drift 0 (a
+    static offset) and the bend at 0, the pitches sent must not move at all
+    while BendRange (NRPN 0:29) changes back and forth."""
+    from unicorn import UC_HOOK_CODE
+
+    s, _ = booted(VINTAGE, tmp_path_factory)
+    knobs(s, 127, 0)
+    chord(s, ms=80)
+    applied = [0]
+    h = s.board.uc.hook_add(UC_HOOK_CODE, lambda uc, a, z, u: applied.__setitem__(0, applied[0] + 1),
+                            begin=0x08017874, end=0x08017874)
+    t = s.time_ms
+    for k in range(6):
+        s.nrpn(0, 29, 77 if k % 2 == 0 else 76)
+        s.tick(15)
+    s.board.uc.hook_del(h)
+    assert applied[0] >= 3, applied[0]                    # patch_apply_osc really ran
+    spread = {k: max(v) - min(v) for k, v in osc_writes(s, t).items()}
+    assert spread and max(spread.values()) == 0, {k: v for k, v in spread.items() if v}
+
+
+def test_a_new_notes_first_pitch_has_its_own_entries(tmp_path_factory):
+    """Review B: the pitch voice_alloc sends at note-on already has the
+    model's entries for the new note (Diverge 127, Drift 0: it never moves)."""
+    s, _ = booted(VINTAGE, tmp_path_factory)
+    knobs(s, 127, 0)
+    for n in (24, 26, 28, 29, 31, 33):     # low notes first, on some voices
+        s.note_on(n)
+    s.tick(60)
+    for n in (24, 26, 28, 29, 31, 33):
+        s.note_off(n)
+    s.tick(400)
+    t = s.time_ms
+    for n in (96, 98, 100, 101, 103, 105):  # then high ones
+        s.note_on(n)
+    s.tick(100)
+    checked = 0
+    for k, values in osc_writes(s, t).items():
+        # Writes of the old note's pitch still come (idle voices are refreshed
+        # every 2 ms, and a refresh queued before note-on can land after
+        # voice_alloc's direct write, on stock too): compare only the writes
+        # near the new pitch. A stale entry would be off by up to ~250 units.
+        steady = values[-1]
+        new = [x for x in values if abs(x - steady) < 2 * 341]
+        checked += len(new) < len(values)
+        assert max(new) - min(new) <= 1, (k, new[:6])   # the new note's first write equals the rest
+    assert checked >= 6 * 3 - 3, checked                 # most oscillators really changed note
 
 
 # -- CPU ----------------------------------------------------------------------------------
@@ -241,10 +318,39 @@ def test_cpu_is_a_fraction_of_a_percent(tmp_path_factory):
     chord(s)
     held = blob_instructions_per_ms(s, blob)
     bending = blob_instructions_per_ms(s, blob, bend=True)
-    # Measured 2026-11-12: 0.12 %, 0.47 %, about the same bending.
+    # Measured 2026-12-22: about 0.1 %, 0.5 %, about the same bending.
     assert idle < 0.005 * 120000, idle
     assert held < 0.01 * 120000, held
     assert bending < 0.01 * 120000, bending
+
+
+def test_no_tick_takes_more_than_a_few_thousand_instructions(tmp_path_factory):
+    """Review E: the busiest single tick (the first one with the knobs up,
+    right after a chord) stays small: the start-up draw happens at boot and
+    a part's start is spread over a few ticks."""
+    from unicorn import UC_HOOK_CODE
+
+    s, blob = booted(VINTAGE, tmp_path_factory)
+    per_tick, count = [], [0]
+    lo = blob.origin
+    h1 = s.board.uc.hook_add(UC_HOOK_CODE, lambda uc, a, z, u: count.__setitem__(0, count[0] + 1),
+                             begin=lo, end=lo + len(blob.data) - 1)
+
+    def tick_end(uc, a, z, u):
+        per_tick.append(count[0])
+        count[0] = 0
+
+    # One bucket per 1 ms: from one tick's return from mod_update(1) (the hook) to the next.
+    h2 = s.board.uc.hook_add(UC_HOOK_CODE, tick_end, begin=AFTER_MOD_UPDATE_1, end=AFTER_MOD_UPDATE_1)
+    s.set_cc_nrpn_receive(True)
+    for n in CHORD:
+        s.note_on(n)
+    s.nrpn(0, 9, 127)
+    s.nrpn(0, 10, 127)
+    s.tick(100)
+    s.board.uc.hook_del(h1)
+    s.board.uc.hook_del(h2)
+    assert per_tick and max(per_tick) < 6000, max(per_tick)
 
 
 def ticks_and_phases(s, ms=300):

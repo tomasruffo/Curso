@@ -2,9 +2,10 @@
 
 Un parche para el firmware del Novation Summit, pensado para usarse junto al
 mod [gipfel_mpe](https://github.com/michaelkollmann/gipfel_mpe). Hace que los
-controles **Diverge** y **Drift** de cada sonido manejen un modelo de
-osciladores analógicos reales (clase Prophet-5 / OB-Xa), en vez de la tabla
-fija y la deriva compartida del firmware original:
+controles **Diverge** y **Drift** de cada sonido manejen un modelo de cómo
+se desafinan los osciladores analógicos (clase Prophet-5 / OB-Xa), basado en
+hojas de datos y en otras emulaciones, en vez de la tabla fija y la deriva
+compartida del firmware original:
 
 - **Drift independiente por voz (#1):** cada voz y cada oscilador se mueven
   por su cuenta, por temperatura y por una deriva lenta propia.
@@ -18,12 +19,14 @@ fija y la deriva compartida del firmware original:
 
 Con Diverge y Drift en 0, un sonido queda exactamente como en el original.
 
-**Estado:** armado y verificado contra el firmware oficial 2.2. Pasa 28 tests
-en la PC, 16 en el simulador del Summit de gipfel_mpe, y los tests del propio
-MPE contra MPE + vintage (156 pasan; las 3 diferencias son la etiqueta de
-versión). No pierde ningún ciclo de modulación a la velocidad de procesador
-calibrada como la del Summit real. **Nunca** se instaló en un equipo: no lo
-instales todavía (ver "Próximos pasos" en [docs/modelo.md](docs/modelo.md)).
+**Estado:** armado y verificado contra el firmware oficial 2.2. Pasa 34 tests
+en la PC, 20 en el simulador del Summit de gipfel_mpe, y los tests del propio
+MPE contra MPE + vintage (155 pasan; 3 diferencias son la etiqueta de
+versión y 1 es una prueba sensible al momento exacto de las notas). Una
+revisión independiente no encontró nada que pueda colgar el equipo; sus
+hallazgos ya están arreglados. No pierde ningún ciclo de modulación a la
+velocidad de procesador calibrada como la del Summit real. **Nunca** se
+instaló en un equipo (ver "Próximos pasos" en [docs/modelo.md](docs/modelo.md)).
 
 El modelo, los números con sus fuentes, cómo se aplica, las mediciones y la
 base para las mejoras siguientes están en [docs/modelo.md](docs/modelo.md).

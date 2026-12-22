@@ -1,8 +1,10 @@
 """MPE (patches/mpe, unchanged) plus the vintage oscillator model.
 
-Takes the MPE definition as it is and points its one mod_update(1) hook at
-vintage_mod_update, which calls MPE's mpe_mod_update first and then does the
-vintage work (vintage_inner_mpe.c). Every other MPE hook stays as it is.
+Takes the MPE definition as it is and points its mod_update(1) and
+voice_alloc glide hooks at vintage_mod_update / vintage_alloc_glide, which
+call MPE's mpe_mod_update / mpe_alloc_glide first and then do the vintage
+work (vintage_inner_mpe.c). Every other MPE hook stays as it is; the vintage
+hooks MPE doesn't have (patch_apply_osc) are added from patch.py.
 The version labels change to "MPV1", so the boot screen shows which build is
 on the synth, and the Filter Diverge factors are the vintage ones (patch.py).
 """
@@ -32,10 +34,13 @@ PATCHES.append(_vintage.FLT_PATCH)
 SOURCES = [f"../mpe/{s}" for s in _mpe.SOURCES] + [
     "vintage_model.c", "vintage_hooks.c", "vintage_inner_mpe.c"]
 
-_RETARGET = {"mpe_mod_update": "vintage_mod_update"}
+_RETARGET = {"mpe_mod_update": "vintage_mod_update", "mpe_alloc_glide": "vintage_alloc_glide"}
 HOOKS = [(kind, site, expected, _RETARGET.get(sym, sym), why)
          for (kind, site, expected, sym, why) in _mpe.HOOKS]
+_mpe_sites = {h[1] for h in HOOKS}
+HOOKS += [h for h in _vintage.HOOKS if h[1] not in _mpe_sites]
 
-# The MPE definition must still have exactly the one hook we take over.
-assert sum(h[3] in _RETARGET.values() for h in HOOKS) == 1, "MPE's mod_update(1) hook changed"
+# MPE must still have exactly the two hooks we take over, at our sites.
+assert sum(h[3] in _RETARGET.values() for h in HOOKS) == 2, "MPE's mod_update(1) / alloc glide hooks changed"
+assert {h[1] for h in HOOKS if h[3].startswith("vintage_")} == {h[1] for h in _vintage.HOOKS}, "hook sites differ"
 assert sum(new != _LABELS.get(new, new) for (_, _, new, *_) in _mpe.PATCHES) == 2, "MPE's labels changed"

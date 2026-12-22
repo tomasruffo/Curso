@@ -110,21 +110,28 @@ El firmware original ya suma a cada voz y oscilador un término propio:
 El parche usa ese mismo camino en vez de agregar código en cada cálculo de
 afinación.
 
-Una vez por milisegundo, después de que el firmware actualiza la modulación
-(`mod_tick` → `mod_update(1)`, el mismo punto que usa el MPE), y solo para
-una parte cuyo sonido tiene Diverge o Drift por encima de 0:
+Solo para una parte cuyo sonido tiene Diverge o Drift por encima de 0 (en
+modo Single, solo la parte 0):
 
 1. Pone `diverge_amount` en 32. Así, cada entrada de la tabla es exactamente
    el desvío (1/256 de semitono = 0,39 cents, hasta ±127 = ±49,6 cents).
 2. Pone `drift_amount` en 0. El Drift de fábrica multiplica por ese valor
    (0x08013876), así que queda en 0.
-3. Escribe en la tabla el desvío del modelo: un oscilador por milisegundo
-   (cada uno se actualiza cada 48 ms), al instante para una voz que empieza
-   una nota nueva, y todas de una vez cuando el sonido pasa de 0 a activo.
+3. Escribe en la tabla el desvío del modelo.
 
-El firmware usa esos valores en el ciclo siguiente, también al empezar una
-nota. Una parte con los dos controles en 0 no se toca. Con `vintage_off`, se
-devuelven la tabla y los valores originales.
+Lo hace en tres puntos del firmware, cada uno con un enganche de una sola
+llamada:
+
+| Punto | Cuándo | Qué hace el parche |
+|---|---|---|
+| `mod_tick` → `mod_update(1)` (0x0801457E, el mismo que usa el MPE) | Cada milisegundo | Pone 32/0, avanza la deriva de un oscilador y escribe su entrada (cada oscilador cada 48 ms). Cuando una parte se activa o cambia Single/Multi, escribe todas sus entradas, 12 por milisegundo |
+| `voice_alloc` → `voice_glide` (0x08016F5C, también lo usa el MPE) | Al asignar una nota a una voz, antes de calcular su afinación | Escribe las 3 entradas de esa voz para la nota nueva: su primera afinación ya sale con el modelo |
+| La rutina que aplica los parámetros → `patch_apply_osc` (0x08017B54, su única llamada) | Cada vez que cambia cualquier parámetro de oscilador | Esa función vuelve a poner los valores de los controles; el parche pone 32/0 de nuevo en el mismo momento |
+
+La octava que necesita el modelo sale de la nota, los desplazamientos del
+oscilador y la afinación general, como los suma `osc_pitch` (sin bend ni
+Diverge). Una parte con los dos controles en 0 no se toca. Con
+`vintage_off`, se devuelven la tabla y los valores originales.
 
 ### Por qué así, y no enganchando cada cálculo
 
@@ -149,27 +156,32 @@ Las reglas, y cómo se cumplen:
    firmware manda la afinación como siempre. En el simulador, los mismos
    tipos de mensaje y la misma cantidad que el original.
 3. **No toca el manejo de notas** ni las envolventes, y no reemplaza ninguna
-   función de afinación: un solo enganche, en el mismo lugar que el MPE.
+   función de afinación: tres enganches de una llamada cada uno, que llaman
+   primero a la función original (o a la del MPE) y después hacen su parte.
 4. **Todo con límites:** ±127 en la tabla (±49,6 cents).
    `vintage_clamp_hits` cuenta cada vez que actúa el límite; en 30 minutos
    simulados a control 32 quedó en 0.
 5. **No cambia cómo se guardan los sonidos ni los settings.**
 
 Además: usa solo enteros y no usa memoria con valor inicial (el armador de
-parches la rechaza). Ocupa 1,8 KB de código y 1,1 KB de RAM (hay 64 KB
-libres de cada uno). Usa 0,12 % del procesador con los controles en 0 y
-0,47 % con los controles en 32.
+parches la rechaza). Ocupa 2,2 KB de código y 1,2 KB de RAM (hay 64 KB
+libres de cada uno). En el simulador usa cerca de 0,1 % del procesador con
+los controles en 0 y 0,5 % con los controles en 32, y ningún milisegundo
+pasa de 6.000 instrucciones. Esas cifras son a una instrucción por ciclo; el
+Summit real ejecuta más lento (el calibrado del proyecto es 0,3), así que en
+el equipo pesan unas tres veces más. A esa velocidad, con MPE y los controles
+en 32, no se pierde ningún ciclo.
 
-**Lo que no se puede evitar:** al girar Diverge o Drift mientras suenan notas,
-el firmware vuelve a poner sus propios valores durante el ciclo en que cambia
-el control, hasta que el parche los corrige un milisegundo después. Puede
-dar un salto de afinación de 1–2 ms solo mientras se gira el control.
+**Lo que queda:** cuando un sonido pasa de 0 a activo, durante hasta 4 ms
+algunas voces suenan con la tabla de fábrica a cantidad 32 (los desvíos del
+Diverge original a 32, ±4 cents) hasta que el parche escribe sus entradas.
 
 ## Tests
 
 **En la PC** (`tests/host/run.sh`): el código del parche contra un firmware
-simulado que sigue el código documentado de `osc_pitch` y `osc_drift_update`.
-28 chequeos, todos pasan. Entre ellos:
+simulado que sigue el código documentado de `osc_pitch`, `osc_drift_update` y
+`patch_apply_osc`, en el orden real de `mod_tick` (la deriva de fábrica se
+actualiza después de las afinaciones). 34 chequeos, todos pasan. Entre ellos:
 
 - Diverge y Drift en 0: nada tocado, idéntico al original (96.000 de 96.000).
 - Parche apagado: idéntico al original, aunque los controles estén arriba.
@@ -178,8 +190,14 @@ simulado que sigue el código documentado de `osc_pitch` y `osc_drift_update`.
   queda en 0.
 - Las 16 voces se mueven cada una por su cuenta (correlación media 0,09).
 - Drift 32 en C4 (CEM3340): 0,99 cents de desvío típico.
-- Una nota nueva recibe sus valores en el mismo ciclo.
-- Modo Multi: una parte con los controles en 0 queda intacta.
+- Una nota nueva sale con sus valores desde la primera afinación (Diverge 127,
+  de C1 a C8): error 0.
+- Cambiar cualquier parámetro de oscilador con el modelo activo: ningún salto
+  y ninguna deriva de fábrica (Diverge 127, 100 y 64).
+- Apagado después de llevar los controles a 0: vuelve la tabla original.
+- Modo Single: la parte 2 queda intacta. Modo Multi: una parte con los
+  controles en 0 queda intacta; al pasar de Single a Multi se rehacen las
+  entradas.
 - 30 minutos simulados: temperatura y deriva estables, sin usar el límite.
 
 Con `GIPFEL=<carpeta de gipfel_mpe>` también compila para el Cortex-M4 con
@@ -189,13 +207,22 @@ punto flotante, ni librería de C, ni `.data`.
 **En el simulador del Summit de gipfel_mpe** (con el firmware oficial 2.2):
 
 - El parche se arma y verifica contra el firmware real, solo y junto al MPE.
-- `tests/sim/test_vintage.py`: 16 tests, todos pasan. Incluyen: con los
+- `tests/sim/test_vintage.py`: 20 tests, todos pasan. Incluyen: con los
   controles en 0 idéntico al original; los mismos mensajes al chip de sonido;
-  apagado devuelve lo original; menos de 0,5 % de procesador; ningún ciclo
-  perdido a la velocidad del Summit real, con MPE y los controles en 32.
+  apagado devuelve lo original (también después de llevar los controles a 0);
+  cambiar un parámetro de oscilador no mueve la afinación; la primera
+  afinación de una nota nueva ya tiene sus valores; menos de 1 % de
+  procesador y ningún milisegundo por encima de 6.000 instrucciones; ningún
+  ciclo perdido a la velocidad del Summit real, con MPE y los controles en 32;
+  el Filter Diverge.
+- Los dos tests de los problemas A y B se probaron con cada arreglo
+  desactivado a propósito: los dos fallan, así que de verdad los detectan.
 - Los tests del propio MPE contra MPE + vintage (`tests/sim/vintage_as_mpe.py`):
-  156 pasan; las 3 diferencias son la etiqueta de versión, que el build
-  cambia a propósito a "MPV1".
+  155 pasan. Las 3 diferencias son la etiqueta de versión, que el build
+  cambia a propósito a "MPV1". Una prueba ("la parte normal suena exactamente
+  como el original") depende del momento exacto de cada nota: el MPE solo
+  falla igual si la entrada llega 0,2 ms más tarde, y MPE + vintage pasa si
+  llega 0,05 ms más tarde. En esa prueba los controles están en 0.
 
 **Límite del simulador:** el Drift de fábrica no se mueve nunca en el
 simulador (su fuente de números al azar da 0 ahí), así que no se puede
@@ -223,12 +250,15 @@ Qué hace el parche: **cambia esos 16 bytes al armar el firmware.** No agrega
 código ni mensajes al chip de sonido; el firmware hace exactamente lo mismo
 con otros factores.
 
-- Los factores nuevos son un sorteo con forma de campana, con semilla fija
-  (`tools/flt_diverge_table.py`, semilla 5): −36, −35, 49, −87, 11, −85, 68,
-  27, 80, −5, 36, 5, −16, 25, −40, 2.
+- Los factores nuevos son un sorteo con semilla fija
+  (`tools/flt_diverge_table.py`, semilla 1635): 0, −57, 35, 8, −63, 32, −61,
+  −40, −42, 51, 59, 66, −53, 70, −21, 17.
 - **Misma dispersión total que el original** (media cuadrática 47,1), así el
   control cubre el mismo rango. Sin patrón entre voces vecinas (correlación
-  −0,29) y las 16 distintas.
+  −0,18) y las 16 distintas.
+- **Dentro del rango de los factores originales** (−65 a 70): el chip de
+  sonido nunca recibe un valor que el original no mandaría con el mismo
+  control (no sabemos qué límites acepta).
 - Con FltDiverge en 0 el valor es 853 para todas las voces: **igual al
   original**.
 
@@ -245,11 +275,39 @@ Límites:
 
 - No se puede apagar con `vintage_off`: es un cambio fijo del firmware. El
   "apagado" es el propio control en 0.
+- Todos los Summit con este build tienen la misma dispersión (semilla fija).
 - No sé en qué unidad está el registro 0x4F, así que no puedo llevar la
   dispersión a "±3 % de octava" como un Prophet. Por eso mantuve la del
   original: cambia el patrón, no la cantidad.
 - Sigue sin haber deriva del filtro. Agregarla sí necesitaría mensajes nuevos
   al chip de sonido (unos pocos por segundo).
+
+## Revisión independiente
+
+Un agente nuevo, sin el contexto de esta conversación, revisó el parche
+(Diverge/Drift, antes del Filter Diverge). Resultado: nada que pueda colgar
+el Summit, romper memoria ni guardarse en los sonidos; verificó que lo único
+que lee o escribe los valores que el parche cambia es `patch_apply_osc`,
+`osc_pitch` y `osc_drift_update`, y que guardar un sonido o mandar un volcado
+por MIDI solo lee los bytes del sonido. Encontró problemas que ya están
+arreglados y con tests:
+
+| Hallazgo | Arreglo |
+|---|---|
+| **A.** Cambiar cualquier parámetro de oscilador con el modelo activo hacía un salto de afinación de 2–4 ms (hasta 76 cents a Diverge 127), y en el equipo dejaría pasar la deriva de fábrica | Enganche en `patch_apply_osc`: el parche vuelve a poner 32/0 en el mismo momento. Medido: 0 |
+| **B.** Los primeros 2–3 ms de una nota nueva usaban la entrada de la nota anterior (hasta 72 cents a Diverge 127) | Enganche en `voice_alloc`: la voz recibe sus entradas antes de calcular su afinación. Medido: 0 |
+| **C.** Apagar el parche no devolvía la tabla si antes los controles habían ido a 0 | La tabla se marca como modificada en cada escritura |
+| **E.** El milisegundo más cargado (el primero activo después de arrancar) llegaba a 18.445 instrucciones | El sorteo inicial se hace al arrancar y la activación se reparte en varios milisegundos: ninguno pasa de 6.000 |
+| **F.** En modo Single tocaba la parte 2 si el sonido de esa parte tenía los controles arriba | En Single solo se toca la parte 0 |
+| **G.** Algunos tests no probaban lo que decían | Corregidos y con tests nuevos (ver Tests) |
+| **H.** Detalles de la documentación | Corregidos |
+| Filter Diverge: la tabla nueva podía mandar valores fuera del rango del original | Factores dentro de −65 a 70 |
+
+**Lo que el revisor no pudo verificar:** cuánto se escaparía la deriva de
+fábrica en el equipo real (el simulador no la mueve), el margen real de
+procesador del Summit, la hoja de datos completa del AS3340 (sitio bloqueado
+en esta sesión), si los sonidos de fábrica usan Diverge o Drift, y qué
+límites acepta el chip de sonido en el registro del filtro.
 
 ## Base para las mejoras siguientes
 
