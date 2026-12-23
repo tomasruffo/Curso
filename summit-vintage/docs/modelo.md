@@ -13,8 +13,10 @@ lectura de `osc_drift_update` en 0x08013844):
   valores (`diverge_rand`) por la cantidad del control. Las voces 9 a 16
   repiten los valores de las voces 1 a 8.
 - **Drift:** un solo valor al azar por parte y por oscilador, compartido por
-  todas las voces, que se acerca a un objetivo nuevo cada 100 ms. Todo el
-  acorde sube y baja junto. Al máximo llega a ±50 cents.
+  todas las voces. Cada oscilador elige un objetivo nuevo cada 10, 13,1 o
+  15,7 segundos y se acerca de a poco (1/64 del camino cada 100 ms, de la
+  lectura de `osc_drift_update`). Todo el acorde sube y baja junto. Al máximo
+  llega a ±50 cents.
 - Los dos son una fracción fija de semitono: los mismos cents en todas las
   octavas.
 
@@ -254,10 +256,14 @@ llamada de más agregada a propósito.)
   armado pasa o no; en la última corrida pasó. En esa prueba los controles
   están en 0.
 
-**Límite del simulador:** el Drift de fábrica no se mueve nunca en el
-simulador (su fuente de números al azar da 0 ahí), así que no se puede
-comparar contra él. Que el parche lo apague se probó en la PC, con un
-firmware simulado que sigue el código real de `osc_drift_update`.
+**El Drift de fábrica en el simulador:** sí se mueve, pero elige su primer
+objetivo recién a los 10 segundos, así que las pruebas cortas no lo ven
+(antes decíamos, por error, que no se movía nunca). En una captura de 32
+segundos a Drift 32, las tres voces de un acorde suben juntas hasta unos
+8 cents; con el parche, cada voz se mueve por su cuenta dentro de unos
+±3 cents. Gráfico: [reddit/stock-vs-vintage.png](reddit/stock-vs-vintage.png).
+Que el parche lo apague se probó en la PC, con un firmware simulado que
+sigue el código real de `osc_drift_update`.
 
 **Lo que todavía no se probó:** el equipo real.
 

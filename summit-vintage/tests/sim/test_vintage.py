@@ -11,8 +11,9 @@ vintage_hooks.c). What is checked:
 
 * Diverge and Drift at 0: every oscillator pitch exactly as stock.
 * Diverge: the model replaces stock's table values (small, per oscillator).
-* Drift: each voice moves on its own. (Stock's drift doesn't move at all in
-  the simulator: its random source reads 0 here, so it can't be compared.)
+* Drift: each voice moves on its own. (Stock's drift picks its first random
+  target only after 10 s, every 10 / 13.1 / 15.7 s per oscillator, so it
+  doesn't move within these short tests.)
 * No FPGA write of its own; switched off, stock's table and amounts back.
 * CPU: a fraction of a percent, and no tick lost at the synth's CPU rate,
   with MPE too, where the per-call design lost 44 of 300.
@@ -168,7 +169,7 @@ def test_drift_moves_each_voice_on_its_own(stock, vint):
     assert struct.unpack("<H", vint.board.read(DRIFT_AMOUNT, 2))[0] == 0   # stock's shared drift off
     d_stock = osc1_deltas(stock)
     d_vint = osc1_deltas(vint)
-    assert d_stock == [0, 0, 0, 0]                 # stock's drift: no random source in the simulator
+    assert d_stock == [0, 0, 0, 0]                 # stock's drift: no target before 10 s
     assert max(d_vint) - min(d_vint) >= 3, d_vint  # the model: each voice its own way
 
 
