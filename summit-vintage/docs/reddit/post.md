@@ -49,4 +49,4 @@ I built it with Claude Code (AI) doing most of the research and coding, and I te
 
 I flashed it and listened, and I really feel the difference. Pads breathe now when Drift and Diverge are up. It feels alive.
 
-Code and install guide: [link]
+Code and install guide: https://github.com/tomasruffo/summit-vintage-mod

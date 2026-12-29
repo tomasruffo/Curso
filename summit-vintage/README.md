@@ -1,5 +1,7 @@
 # summit-vintage
 
+> **Se mudó a [tomasruffo/summit-vintage-mod](https://github.com/tomasruffo/summit-vintage-mod).** Esta copia queda como historial; las novedades van allá.
+
 Un parche para el firmware del Novation Summit, pensado para usarse junto al
 mod [gipfel_mpe](https://github.com/michaelkollmann/gipfel_mpe). Hace que los
 controles **Diverge** y **Drift** de cada sonido manejen un modelo de cómo
