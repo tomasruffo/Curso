@@ -33,7 +33,7 @@ Numbers come from the AS3340 datasheet (the CEM3340 clone), the Prophet-5 servic
 
 [chart: stock-vs-vintage.png]
 
-Top: a C major chord held for 32 seconds. On stock, all three voices go up and down together. With the mod, each one moves on its own. Bottom: one voice played across the keyboard. On stock, the offset is the same in every octave. With the mod, it grows away from C4. Both measured in gipfel's Summit simulator running the official 2.2 firmware.
+Top: a C major chord held for 32 seconds. On stock, all three voices go up and down together (stock's drift is random too; in this capture it happened to go up). With the mod, each one moves on its own. Bottom: one voice played across the keyboard. On stock, the offset is the same in every octave. With the mod, it grows away from C4. Both measured in gipfel's Summit simulator running the official 2.2 firmware.
 
 **Safety**
 
